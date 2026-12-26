@@ -1,5 +1,6 @@
 import type { FastifyPluginCallback } from 'fastify';
 import type { RoomService } from '../rooms/service.js';
+import { extractBearerToken } from '../rooms/session.js';
 import type { SarvamClientPort } from './client.js';
 import type { SarvamConfig } from './config.js';
 import { AppError } from '../errors/app-error.js';
@@ -16,7 +17,6 @@ import { translateText } from './services/translation.js';
 import { synthesizeSpeech } from './services/synthesis.js';
 import { extractTaskDraft } from './services/task-extraction.js';
 import { sarvamNotConfigured } from './errors.js';
-import { createLogger } from '../lib/logger.js';
 
 export interface AiRoutesOptions {
   roomService: RoomService;
@@ -30,20 +30,21 @@ export const aiRoutes: FastifyPluginCallback<AiRoutesOptions> = (
   done,
 ) => {
   const { roomService, sarvamClient, sarvamConfig } = options;
-  const logger = createLogger({ LOG_LEVEL: 'info' });
+
+  // Authenticate before any provider call, then fail fast if Sarvam is not configured.
+  async function requireSarvam(code: string, authorization: string | undefined): Promise<void> {
+    await roomService.authenticateRoomMember(code, extractBearerToken(authorization));
+    if (!sarvamClient || !sarvamConfig.isConfigured) {
+      throw sarvamNotConfigured();
+    }
+  }
 
   app.post(
     '/rooms/:code/ai/transcribe',
     async (request, reply) => {
+      const startedAt = Date.now();
       const { code } = parseInput(roomParamsSchema, request.params);
-      const token = bearerTokenFromHeader(request.headers.authorization);
-
-      // Authenticate before any provider call.
-      await roomService.authenticateRoomMember(code, token);
-
-      if (!sarvamClient || !sarvamConfig.isConfigured) {
-        throw sarvamNotConfigured();
-      }
+      await requireSarvam(code, request.headers.authorization);
 
       const upload = await request.file();
       if (!upload) {
@@ -60,18 +61,18 @@ export const aiRoutes: FastifyPluginCallback<AiRoutesOptions> = (
 
       const keyterms = parseKeyterms(upload.fields.keyterms);
 
-      const result = await transcribeAudio(sarvamClient, {
+      const result = await transcribeAudio(sarvamClient!, {
         audio,
         filename: upload.filename,
         contentType: upload.mimetype,
         ...(keyterms !== undefined ? { keyterms } : {}),
       });
 
-      logger.info({
+      request.log.info({
         operation: 'speech-to-text',
         model: 'saaras:v4',
         requestId: result.providerRequestId,
-        elapsedMs: 0,
+        elapsedMs: Date.now() - startedAt,
       });
 
       return reply.send({
@@ -86,29 +87,24 @@ export const aiRoutes: FastifyPluginCallback<AiRoutesOptions> = (
   app.post(
     '/rooms/:code/ai/translate',
     async (request, reply) => {
+      const startedAt = Date.now();
       const { code } = parseInput(roomParamsSchema, request.params);
-      const token = bearerTokenFromHeader(request.headers.authorization);
-
-      await roomService.authenticateRoomMember(code, token);
-
-      if (!sarvamClient || !sarvamConfig.isConfigured) {
-        throw sarvamNotConfigured();
-      }
+      await requireSarvam(code, request.headers.authorization);
 
       const body = parseInput(translateBodySchema, request.body);
 
-      const result = await translateText(sarvamClient, {
+      const result = await translateText(sarvamClient!, {
         text: body.text,
         sourceLanguageCode: body.sourceLanguageCode,
         targetLanguageCode: body.targetLanguageCode,
         style: body.style,
       });
 
-      logger.info({
+      request.log.info({
         operation: 'translate',
         model: result.model,
         requestId: result.providerRequestId,
-        elapsedMs: 0,
+        elapsedMs: Date.now() - startedAt,
       });
 
       return reply.send({
@@ -124,28 +120,23 @@ export const aiRoutes: FastifyPluginCallback<AiRoutesOptions> = (
   app.post(
     '/rooms/:code/ai/synthesize',
     async (request, reply) => {
+      const startedAt = Date.now();
       const { code } = parseInput(roomParamsSchema, request.params);
-      const token = bearerTokenFromHeader(request.headers.authorization);
-
-      await roomService.authenticateRoomMember(code, token);
-
-      if (!sarvamClient || !sarvamConfig.isConfigured) {
-        throw sarvamNotConfigured();
-      }
+      await requireSarvam(code, request.headers.authorization);
 
       const body = parseInput(synthesizeBodySchema, request.body);
 
-      const result = await synthesizeSpeech(sarvamClient, {
+      const result = await synthesizeSpeech(sarvamClient!, {
         text: body.text,
         languageCode: body.languageCode,
         speaker: body.speaker,
       });
 
-      logger.info({
+      request.log.info({
         operation: 'text-to-speech',
         model: 'bulbul:v4-flash',
         requestId: result.providerRequestId,
-        elapsedMs: 0,
+        elapsedMs: Date.now() - startedAt,
       });
 
       return reply.type('audio/wav').send(result.audio);
@@ -155,18 +146,13 @@ export const aiRoutes: FastifyPluginCallback<AiRoutesOptions> = (
   app.post(
     '/rooms/:code/ai/task-draft',
     async (request, reply) => {
+      const startedAt = Date.now();
       const { code } = parseInput(roomParamsSchema, request.params);
-      const token = bearerTokenFromHeader(request.headers.authorization);
-
-      await roomService.authenticateRoomMember(code, token);
-
-      if (!sarvamClient || !sarvamConfig.isConfigured) {
-        throw sarvamNotConfigured();
-      }
+      await requireSarvam(code, request.headers.authorization);
 
       const body = parseInput(taskDraftBodySchema, request.body);
 
-      const result = await extractTaskDraft(sarvamClient, {
+      const result = await extractTaskDraft(sarvamClient!, {
         transcript: body.transcript,
         sourceLanguageCode: body.sourceLanguageCode,
       });
@@ -179,11 +165,11 @@ export const aiRoutes: FastifyPluginCallback<AiRoutesOptions> = (
         time: result.time,
       });
 
-      logger.info({
+      request.log.info({
         operation: 'task-extraction',
         model: 'sarvam-105b',
         requestId: result.providerRequestId,
-        elapsedMs: 0,
+        elapsedMs: Date.now() - startedAt,
       });
 
       return reply.send({
@@ -195,14 +181,6 @@ export const aiRoutes: FastifyPluginCallback<AiRoutesOptions> = (
 
   done();
 };
-
-function bearerTokenFromHeader(authorization: string | undefined): string | null {
-  if (typeof authorization !== 'string') {
-    return null;
-  }
-  const match = /^Bearer\s+(\S+)$/i.exec(authorization.trim());
-  return match?.[1] ?? null;
-}
 
 function parseKeyterms(value: unknown): string[] | undefined {
   if (value === undefined || value === null) {

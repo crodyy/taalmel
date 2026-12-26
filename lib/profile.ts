@@ -1,4 +1,4 @@
-import type { Member, Profile, RoomState } from './types';
+import type { Member, Profile } from './types';
 
 const PROFILE_KEY = 'taalmel:profile';
 const RECENT_KEY = 'taalmel:recent-rooms';
@@ -53,17 +53,8 @@ export function saveSession(code: string, session: RoomSession) {
   sessionStorage.setItem(sessionKey(code), JSON.stringify(session));
 }
 
-export function loadSessionMember(code: string): Member | null {
-  return loadSession(code)?.member ?? null;
-}
-
 export function clearSession(code: string) {
   sessionStorage.removeItem(sessionKey(code));
-}
-
-/** Kept for callers that only need the member identity. */
-export function clearSessionMember(code: string) {
-  clearSession(code);
 }
 
 export interface RecentRoom {
@@ -87,5 +78,3 @@ export function rememberRoom(code: string, name: string) {
   localStorage.setItem(RECENT_KEY, JSON.stringify(rooms.slice(0, 12)));
 }
 
-export { sessionKey };
-export type { RoomState };

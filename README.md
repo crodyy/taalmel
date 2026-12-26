@@ -12,7 +12,7 @@ Included:
 - Room creation, preview, authenticated retrieval, join/reactivate, profile updates, explicit leave
 - Realtime member join/update/leave broadcasts and full state snapshots on join/reconnect
 
-Not included in this milestone: audio uploads, storage, messaging, Sarvam STT/translation/TTS, task extraction/acceptance, and login/Supabase Auth. The messaging and task transport methods remain placeholders for later milestones.
+Sarvam STT/translation/TTS/task-draft endpoints exist as stateless, authenticated AI routes (`/api/v1/rooms/:code/ai/*`), but the messaging pipeline is not wired yet: no audio uploads from the UI, no message/task persistence (RoomState always returns empty `messages`/`tasks`), no broadcast of messages, and no login/Supabase Auth. The frontend `sendMessage`, `updateTask`, and `respond` transport methods remain placeholders for a later milestone.
 
 ## Stack
 
@@ -324,8 +324,8 @@ Manual check: open the lobby in two browser sessions or devices, create a room i
 
 ## Known limitations
 
-- Messaging, task persistence, audio uploads, Storage, Sarvam integrations, STT, translation, TTS, and task extraction/acceptance are not implemented in this milestone.
-- The frontend `sendMessage`, `updateTask`, and `respond` transport methods are stable placeholders and do not create mock data.
+- Messaging pipeline is not implemented: no UI audio uploads, no message/task persistence or broadcasts (`messages`/`tasks` are always empty), and no storage. The Sarvam AI routes work standalone (stateless request/response) but nothing connects Talk → transcribe → translate/TTS → persist → broadcast yet.
+- The frontend `sendMessage`, `updateTask`, and `respond` transport methods are stable no-op placeholders.
 - Member sessions are room-scoped and stored per tab in `sessionStorage`; there is no account recovery or server-side session revocation beyond explicit leave.
 - `role` is a profile attribute only; there is no role-based permission system.
 
