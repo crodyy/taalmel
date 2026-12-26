@@ -54,7 +54,12 @@ export default function LobbyPage() {
       .toUpperCase()
       .replace(/.*room=/i, "")
       .split(/[^A-Z0-9]/i)[0];
-    if (code) router.push(`/join?room=${code}`);
+    if (code.length !== 6) {
+      setError("Enter a valid 6-character invite code.");
+      return;
+    }
+    setError("");
+    router.push(`/join?room=${code}`);
   };
 
   const copyInvite = async (code: string) => {
@@ -77,7 +82,7 @@ export default function LobbyPage() {
           type="button"
           className={`tile ${panel === "create" ? "tile--active" : ""}`}
           aria-expanded={panel === "create"}
-          onClick={() => setPanel(panel === "create" ? null : "create")}
+          onClick={() => { setError(""); setPanel(panel === "create" ? null : "create"); }}
         >
           <PlusIcon width={46} height={46} />
           <span className="tile__label">Create channel</span>
@@ -86,7 +91,7 @@ export default function LobbyPage() {
           type="button"
           className={`tile ${panel === "join" ? "tile--active" : ""}`}
           aria-expanded={panel === "join"}
-          onClick={() => setPanel(panel === "join" ? null : "join")}
+          onClick={() => { setError(""); setPanel(panel === "join" ? null : "join"); }}
         >
           <UsersIcon width={42} height={42} />
           <span className="tile__label">Join channel</span>
@@ -98,7 +103,7 @@ export default function LobbyPage() {
           <h2>Create a channel</h2>
           <label>
             Channel name
-            <input value={roomName} onChange={(e) => setRoomName(e.target.value)} autoFocus />
+            <input value={roomName} onChange={(e) => setRoomName(e.target.value)} maxLength={80} autoFocus />
           </label>
           <div className="stack">
             <button
@@ -141,6 +146,11 @@ export default function LobbyPage() {
               Continue to join
             </button>
           </div>
+          {error && (
+            <p className="muted" role="alert">
+              {error}
+            </p>
+          )}
         </section>
       )}
 

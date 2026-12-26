@@ -67,8 +67,14 @@ function RoomInner() {
             onStatus: (next) => {
               if (active) setStatus(next);
             },
-            onError: (message) => {
-              if (active) setError(message);
+            onError: (message, errCode) => {
+              if (!active) return;
+              if (errCode === 'UNAUTHENTICATED' || errCode === 'FORBIDDEN') {
+                clearSession(code);
+                router.replace(`/join?room=${code}`);
+                return;
+              }
+              setError(message);
             },
           },
         );
@@ -332,7 +338,9 @@ function RoomInner() {
           )}
         </div>
 
+        <p className="muted talkbar__soon">Messaging coming soon — voice messages and translations aren’t wired yet.</p>
         <TalkBar
+          disabled
           listeningLanguage={LANGUAGE_NAMES[me.language]}
           onSendText={(text) => transport.sendMessage(code, me, { text })}
           onSendVoice={(duration) => transport.sendMessage(code, me, { duration })}

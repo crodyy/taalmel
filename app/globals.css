@@ -315,6 +315,8 @@ label input:focus, label select:focus,
 .talkbtn--recording { background: var(--ink); transform: scale(1.02); }
 .talkbtn--cancel { background: var(--muted); }
 .talkbar__listen { color: var(--muted); font-size: 0.85rem; margin: 10px 0 0; }
+.talkbar__soon { text-align: center; margin: 0 0 4px; }
+.talkbtn:disabled { opacity: 0.45; cursor: not-allowed; }
 .talkbar__type { display: flex; gap: 8px; margin: 12px auto 0; max-width: 440px; }
 .talkbar__type input { flex: 1; min-width: 0; width: auto; }
 

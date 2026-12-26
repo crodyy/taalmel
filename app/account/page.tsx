@@ -107,7 +107,7 @@ export default function AccountPage() {
 
           <label>
             Display name
-            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Riya" required />
+            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Riya" maxLength={80} required />
           </label>
           <label>
             I am joining as

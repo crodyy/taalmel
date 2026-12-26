@@ -8,6 +8,8 @@ interface Props {
   onSendVoice: (durationSeconds: number) => void;
   /** e.g. "English" — rendered as "You are listening in English" under the button */
   listeningLanguage?: string;
+  /** Messaging pipeline not wired yet (Milestone 4): controls render disabled. */
+  disabled?: boolean;
 }
 
 const MAX_SECONDS = 15;
@@ -17,7 +19,7 @@ const MAX_SECONDS = 15;
  * plus a typed fallback for no-mic / laptop testing.
  * Cancel: press the Cancel button while recording, or drag pointer off.
  */
-export default function TalkBar({ onSendText, onSendVoice, listeningLanguage }: Props) {
+export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, disabled }: Props) {
   const [recording, setRecording] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [error, setError] = useState("");
@@ -42,6 +44,7 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage }: 
   useEffect(() => cleanup, []); // stop mic on unmount
 
   const start = async () => {
+    if (disabled) return;
     setError("");
     cancelRef.current = false;
     try {
@@ -94,6 +97,7 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage }: 
       <div className="talkbar__row">
         <button
           type="button"
+          disabled={disabled}
           className={`talkbtn ${recording ? "talkbtn--recording" : ""} ${cancelArmed ? "talkbtn--cancel" : ""}`}
           onPointerDown={(e) => { e.preventDefault(); if (!recording) void start(); }}
           onPointerUp={() => { if (recording) stop(cancelArmed); }}
@@ -116,8 +120,9 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage }: 
           onChange={(e) => setTyped(e.target.value)}
           placeholder="…or type a message (mock translation)"
           aria-label="Type a message"
+          disabled={disabled}
         />
-        <button type="submit" className="btn btn--primary" disabled={!typed.trim()}>Send</button>
+        <button type="submit" className="btn btn--primary" disabled={!typed.trim() || disabled}>Send</button>
       </form>
     </div>
   );

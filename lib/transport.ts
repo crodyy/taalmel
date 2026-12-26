@@ -17,7 +17,7 @@ export type ConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'di
 
 export interface SubscribeOptions {
   onStatus?: (status: ConnectionStatus) => void;
-  onError?: (message: string) => void;
+  onError?: (message: string, code?: string) => void;
 }
 
 /**
@@ -137,7 +137,7 @@ class RealTransport implements Transport {
     });
 
     socket.on('room:error', (payload) => {
-      if (!disposed) options?.onError?.(payload.message);
+      if (!disposed) options?.onError?.(payload.message, payload.code);
     });
 
     socket.on('disconnect', (reason) => {

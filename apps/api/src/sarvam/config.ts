@@ -4,6 +4,7 @@
  * These are the only provider model IDs referenced anywhere in the codebase.
  * Do not scatter raw model strings across routes, services, or tests.
  */
+import { AppError } from '../errors/app-error.js';
 export const SARVAM_MODELS = {
   /** Speech recognition: saaras:v4, transcribe mode. */
   transcription: 'saaras:v4',
@@ -53,7 +54,7 @@ export function toSarvamLanguageCode(language: string): string {
   // validate it against the supported set and pass it through.
   if (/^[a-z]{2}-[A-Z]{2}$/.test(normalized)) {
     if (!SUPPORTED_SARVAM_CODES.has(normalized)) {
-      throw new Error(`Unsupported language code: ${normalized}`);
+      throw new AppError(400, 'UNSUPPORTED_LANGUAGE', `Unsupported language code: ${normalized}`);
     }
     return normalized;
   }
@@ -61,7 +62,7 @@ export function toSarvamLanguageCode(language: string): string {
   // Otherwise treat it as a frontend language key (e.g. en, hi, or) and map it.
   const mapped = FRONTEND_LANGUAGE_TO_SARVAM[normalized];
   if (mapped === undefined) {
-    throw new Error(`Unsupported language code: ${normalized}`);
+    throw new AppError(400, 'UNSUPPORTED_LANGUAGE', `Unsupported language code: ${normalized}`);
   }
   return mapped;
 }
