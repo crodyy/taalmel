@@ -1,25 +1,25 @@
 import type { ReactNode } from "react";
-import { Inter, Inter_Tight } from "next/font/google";
+import { Poppins } from "next/font/google";
 import "./globals.css";
 import { HomeIcon, LogoIcon, UserIcon } from "@/components/Icons";
 
 /**
- * Notion's font system (notion.com): body = "NotionInter", headings = "Die Grotesk".
- * Both are proprietary, so this uses the closest free matches self-hosted via Next:
- * Inter (NotionInter is Inter-based) for body/UI, Inter Tight (grotesk display,
- * Die Grotesk's nearest free equivalent) for headings.
+ * Typeface: Poppins — the closest free match to Google Sans (geometric,
+ * rounded letterforms). Google Sans itself is proprietary and cannot be
+ * embedded/hosted by third parties, so it is not used directly.
  * Indic scripts fall back per-glyph to the system font stack.
  */
-const inter = Inter({
+const sans = Poppins({
   subsets: ["latin"],
   display: "swap",
-  variable: "--font-inter",
+  variable: "--font-sans",
+  weight: ["400", "500", "600", "700"],
 });
-const display = Inter_Tight({
+const display = Poppins({
   subsets: ["latin"],
   display: "swap",
   variable: "--font-display",
-  weight: ["500", "600", "700", "800"],
+  weight: ["600", "700"],
 });
 
 export const metadata = {
@@ -33,8 +33,14 @@ export const viewport = {
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en" className={`${inter.variable} ${display.variable}`}>
+    <html lang="en" className={`${sans.variable} ${display.variable}`}>
       <body>
+        <header className="topbar">
+          <a className="topbar__brand" href="/" aria-label="Taalmel home">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img className="topbar__logo" src="/logo.png" alt="Taalmel" width={1543} height={753} />
+          </a>
+        </header>
         <main className="main">{children}</main>
         <nav className="dock" aria-label="Main">
           <a className="dock__item" href="/" aria-label="Channels">

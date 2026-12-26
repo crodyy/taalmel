@@ -80,6 +80,23 @@ export function NoteIcon(props: P) {
   );
 }
 
+export function PlusIcon(props: P) {
+  return (
+    <svg {...base({ strokeWidth: 2.2, ...props })}>
+      <path d="M12 4.5v15M4.5 12h15" />
+    </svg>
+  );
+}
+
+export function UsersIcon(props: P) {
+  return (
+    <svg {...base(props)}>
+      <circle cx="9" cy="8.5" r="3.2" />
+      <path d="M3 19.5a6 6 0 0 1 12 0M16 5.8a3.2 3.2 0 0 1 0 5.6M17.5 13.6a6 6 0 0 1 3.5 5.4" />
+    </svg>
+  );
+}
+
 export function XIcon(props: P) {
   return (
     <svg {...base(props)}>
