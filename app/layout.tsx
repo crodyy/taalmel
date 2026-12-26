@@ -37,7 +37,6 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       <body>
         <header className="topbar">
           <a className="topbar__brand" href="/" aria-label="Taalmel home">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
             <img className="topbar__logo" src="/logo.png" alt="Taalmel" width={1543} height={753} />
           </a>
         </header>

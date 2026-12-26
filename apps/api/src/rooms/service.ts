@@ -1,6 +1,5 @@
 import { AppError } from '../errors/app-error.js';
 import {
-  extractBearerToken,
   generateRoomCode,
   generateSessionToken,
   hashSessionToken,
@@ -339,6 +338,3 @@ export class RoomService {
   }
 }
 
-export function bearerTokenFromHeader(authorization: string | undefined): string | null {
-  return extractBearerToken(authorization);
-}

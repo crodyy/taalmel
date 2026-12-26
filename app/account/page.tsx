@@ -2,24 +2,16 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import type { Language, Role } from "@/lib/types";
+import { LANGUAGES, type Language, type Role } from "@/lib/types";
 import { loadProfile, saveProfile, uid } from "@/lib/profile";
 import { speak } from "@/components/MessageItem";
 import { CharacterAvatar, MicIcon, VolumeIcon } from "@/components/Icons";
 
-const LANGS: { value: Language; script: string; name: string }[] = [
-  { value: "hi", script: "हिन्दी", name: "Hindi" },
-  { value: "bn", script: "বাংলা", name: "Bengali" },
-  { value: "ta", script: "தமிழ்", name: "Tamil" },
-  { value: "te", script: "తెలుగు", name: "Telugu" },
-  { value: "mr", script: "मराठी", name: "Marathi" },
-  { value: "gu", script: "ગુજરાતી", name: "Gujarati" },
-  { value: "kn", script: "ಕನ್ನಡ", name: "Kannada" },
-  { value: "ml", script: "മലയാളം", name: "Malayalam" },
-  { value: "pa", script: "ਪੰਜਾਬੀ", name: "Punjabi" },
-  { value: "or", script: "ଓଡ଼ିଆ", name: "Odia" },
-  { value: "en", script: "English", name: "English" },
-];
+// Derived from the single language list in lib/types.ts ("हिन्दी · Hindi"; English has no separator).
+const LANGS = LANGUAGES.map((l) => {
+  const [script, name] = l.label.split(" · ");
+  return { value: l.value, script: script ?? l.value, name: name ?? script ?? l.value };
+});
 
 const SAMPLE: Record<Language, string> = {
   hi: "नमस्ते, Taalmel में आपका स्वागत है",

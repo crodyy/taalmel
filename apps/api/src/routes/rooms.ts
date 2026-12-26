@@ -8,7 +8,8 @@ import {
   roomParamsSchema,
   updateMemberBodySchema,
 } from '../rooms/schemas.js';
-import { bearerTokenFromHeader, type RoomService } from '../rooms/service.js';
+import type { RoomService } from '../rooms/service.js';
+import { extractBearerToken } from '../rooms/session.js';
 
 export interface RoomRoutesOptions {
   roomService: RoomService;
@@ -33,14 +34,14 @@ export const roomRoutes: FastifyPluginCallback<RoomRoutesOptions> = (app, option
 
   app.get('/rooms/:code', async (request) => {
     const { code } = parseInput(roomParamsSchema, request.params);
-    const token = bearerTokenFromHeader(request.headers.authorization);
+    const token = extractBearerToken(request.headers.authorization);
     return roomService.getRoomState(code, token);
   });
 
   app.post('/rooms/:code/join', async (request) => {
     const { code } = parseInput(roomParamsSchema, request.params);
     const body = parseInput(joinRoomBodySchema, request.body);
-    const token = bearerTokenFromHeader(request.headers.authorization);
+    const token = extractBearerToken(request.headers.authorization);
     const result = await roomService.joinRoom(code, body, token);
 
     if (result.joined) {
@@ -55,7 +56,7 @@ export const roomRoutes: FastifyPluginCallback<RoomRoutesOptions> = (app, option
   app.patch('/rooms/:code/members/:memberId', async (request) => {
     const { code, memberId } = parseInput(memberParamsSchema, request.params);
     const body = parseInput(updateMemberBodySchema, request.body);
-    const token = bearerTokenFromHeader(request.headers.authorization);
+    const token = extractBearerToken(request.headers.authorization);
     const result = await roomService.updateMember(code, memberId, body, token);
 
     publisher.publishMemberUpdated(result.room.code, result.member, result.state);
@@ -65,7 +66,7 @@ export const roomRoutes: FastifyPluginCallback<RoomRoutesOptions> = (app, option
 
   app.delete('/rooms/:code/members/:memberId', async (request) => {
     const { code, memberId } = parseInput(memberParamsSchema, request.params);
-    const token = bearerTokenFromHeader(request.headers.authorization);
+    const token = extractBearerToken(request.headers.authorization);
     const result = await roomService.leaveRoom(code, memberId, token);
 
     await publisher.publishMemberLeft(result.room.code, result.memberId, result.state);

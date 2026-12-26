@@ -2,6 +2,7 @@ import { AppError } from '../../errors/app-error.js';
 import type { SarvamClientPort } from '../client.js';
 import type { TranscriptionResult } from '../types.js';
 import { mapProviderError } from '../errors.js';
+import { SARVAM_MODELS } from '../config.js';
 
 export interface TranscriptionInput {
   /** Raw audio bytes. */
@@ -93,7 +94,7 @@ export async function transcribeAudio(
       filename: input.filename,
       contentType: input.contentType,
     },
-    model: 'saaras:v4',
+    model: SARVAM_MODELS.transcription,
     mode: 'transcribe',
     // language_code intentionally omitted: Saaras auto-detects the spoken language.
     ...(input.keyterms !== undefined ? { keyterms: input.keyterms } : {}),

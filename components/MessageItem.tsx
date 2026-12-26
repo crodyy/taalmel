@@ -51,7 +51,7 @@ export default function MessageItem({ message, members, me, onCreateTask }: Prop
         <header className="message__head">
           <span className="muted">
             {sender?.name ?? "Unknown"}, spoke {LANGUAGE_NAMES[message.sourceLanguage]}
-            {message.duration != null ? ` · ${message.duration}s voice` : ""}
+            {message.duration !== undefined ? ` · ${message.duration}s voice` : ""}
           </span>
           <time className="muted">
             {new Date(message.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}

@@ -15,7 +15,7 @@ interface Props {
 const MAX_SECONDS = 15;
 
 /**
- * Hold-to-talk (real MediaRecorder, mock transcript on the transport side)
+ * Hold-to-talk (MediaRecorder; audio upload arrives with the messaging milestone)
  * plus a typed fallback for no-mic / laptop testing.
  * Cancel: press the Cancel button while recording, or drag pointer off.
  */
@@ -27,7 +27,6 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, di
   const [cancelArmed, setCancelArmed] = useState(false);
 
   const recorderRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
   const startedAtRef = useRef(0);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const cancelRef = useRef(false);
@@ -50,8 +49,6 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, di
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const rec = new MediaRecorder(stream);
-      chunksRef.current = [];
-      rec.ondataavailable = (e) => { if (e.data.size) chunksRef.current.push(e.data); };
       rec.onstop = () => {
         const duration = Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000));
         if (!cancelRef.current) onSendVoice(Math.min(duration, MAX_SECONDS));
@@ -118,7 +115,7 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, di
         <input
           value={typed}
           onChange={(e) => setTyped(e.target.value)}
-          placeholder="…or type a message (mock translation)"
+          placeholder="…or type a message"
           aria-label="Type a message"
           disabled={disabled}
         />

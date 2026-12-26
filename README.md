@@ -107,6 +107,9 @@ Backend configuration is validated with Zod in `apps/api/src/config/env.ts`. Inv
 | `LOG_LEVEL`    | `fatal`, `error`, `warn`, `info`, `debug`, `trace`, `silent` | `info`                  | Pino log level                             |
 | `WEB_ORIGINS`  | Comma-separated HTTP(S) origins                              | `http://localhost:3000` | Allowed HTTP CORS and Socket.IO origins    |
 | `DATABASE_URL` | `postgres://` or `postgresql://` URL                         | Required                | PostgreSQL connection string (server only) |
+| `SARVAM_API_KEY`     | Non-empty string (empty = not configured)                 | Optional                | Sarvam provider key for the AI routes (server only)     |
+| `SARVAM_TIMEOUT_SECONDS` | Integer ≥ 1                                             | `45`                    | Sarvam client timeout                                   |
+| `SARVAM_MAX_RETRIES` | Integer ≥ 0                                                 | `2`                     | Sarvam SDK internal retries                             |
 
 `WEB_ORIGINS` entries must be origins without paths, queries, fragments, or credentials. Entries are normalized before use. For Supabase, use the Supabase Postgres connection string; keep `sslmode` as required by your provider.
 
@@ -243,9 +246,11 @@ taalmel/
 │   │   ├── realtime/socket.ts # Socket.IO auth, rooms, broadcasts
 │   │   ├── routes/rooms.ts    # REST route handlers
 │   │   ├── routes/health.ts
+│   │   ├── sarvam/            # Sarvam client/config/schemas/routes + STT/translate/TTS/task-draft services
 │   │   ├── middleware/
 │   │   ├── plugins/
 │   │   └── errors/
+│   ├── scripts/sarvam-smoke.ts # Live Sarvam smoke check (pnpm sarvam:smoke)
 │   └── tests/
 ├── supabase/migrations/       # Additive SQL schema migration
 ├── package.json               # Frontend + workspace scripts
@@ -277,6 +282,8 @@ Run from the repository root:
 | `pnpm format`       | Format with Prettier                                    |
 | `pnpm format:check` | Verify formatting                                       |
 | `pnpm test`         | Run backend Vitest suite                                |
+| `pnpm test:api`     | Alias for `pnpm test`                                   |
+| `pnpm sarvam:smoke` | Live Sarvam smoke check (needs `SARVAM_API_KEY`)        |
 
 ## Testing
 

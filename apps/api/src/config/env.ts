@@ -52,7 +52,12 @@ export const envSchema = z.object({
   LOG_LEVEL: z.enum(LOG_LEVELS).default('info'),
   WEB_ORIGINS: webOriginsSchema,
   DATABASE_URL: databaseUrlSchema,
-  SARVAM_API_KEY: z.string().trim().min(1, 'must not be empty').optional(),
+  // Empty string in .env (e.g. copied verbatim from .env.example) means "not configured".
+  SARVAM_API_KEY: z
+    .string()
+    .trim()
+    .transform((value) => (value.length > 0 ? value : undefined))
+    .optional(),
   SARVAM_TIMEOUT_SECONDS: z.coerce.number().int().min(1).default(45),
   SARVAM_MAX_RETRIES: z.coerce.number().int().min(0).default(2),
 });

@@ -5,12 +5,13 @@ import type { TranslationResult } from '../types.js';
 import {
   mayuraSupportsPair,
   SARVAM_LIMITS,
+  SARVAM_MODELS,
   toSarvamLanguageCode,
 } from '../config.js';
 import { mapProviderError } from '../errors.js';
 
-const SARVAM_TRANSLATE = 'sarvam-translate:v1';
-const MAYURA = 'mayura:v1';
+const SARVAM_TRANSLATE = SARVAM_MODELS.translation;
+const MAYURA = SARVAM_MODELS.conversationalTranslation;
 
 interface TranslationInput {
   text: string;
@@ -51,7 +52,7 @@ export async function translateText(
 
   const textLength = input.text.length;
 
-  let model: 'mayura:v1' | 'sarvam-translate:v1';
+  let model: typeof MAYURA | typeof SARVAM_TRANSLATE;
   let mode: 'formal' | 'modern-colloquial' | undefined;
 
   if (input.style === 'conversational' && mayuraSupportsPair(sourceCode, targetCode)) {

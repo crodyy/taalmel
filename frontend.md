@@ -285,7 +285,7 @@ future work once those endpoints/events are added.
 
 | File                         | Role                                                                                      |
 | ---------------------------- | ----------------------------------------------------------------------------------------- |
-| `app/layout.tsx`             | Fonts (Inter/Inter Tight), globals.css, floating dock shell                               |
+| `app/layout.tsx`             | Fonts (Poppins), globals.css, floating dock shell                               |
 | `app/page.tsx`               | Lobby: recent channels, create channel, join by code/link                                 |
 | `app/account/page.tsx`       | Local profile (language dropdown + avatar preview), sound/mic checks                      |
 | `app/join/page.tsx`          | Invite confirmation → per-tab session member                                              |

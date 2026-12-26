@@ -1,4 +1,4 @@
-/** All 11 PDF "voice" languages. Mock translations cover hi/te/en + the demo phrase in all; real coverage is backend-tested per language (see frontend.md). */
+/** All 11 PDF "voice" languages. Messaging pipeline is a later milestone; coverage must be backend-tested per language (see frontend.md). */
 export type Language =
   | "hi" | "bn" | "ta" | "te" | "mr" | "gu"
   | "kn" | "ml" | "pa" | "or" | "en";
@@ -24,7 +24,7 @@ export type MessageStatus = "pending" | "sent" | "failed";
 export interface Rendition {
   language: Language;
   text: string;
-  /** speech audio ready (real backend: TTS asset). Mock: text ready. */
+  /** speech audio ready (TTS asset exists; placeholder until the messaging milestone). */
   audioReady: boolean;
 }
 
@@ -35,7 +35,7 @@ export interface Message {
   sourceText: string;
   status: MessageStatus;
   createdAt: number;
-  /** seconds, when sent via microphone (mock phase: no synced audio) */
+  /** seconds, when sent via microphone */
   duration?: number;
   renditions: Rendition[];
   taskId?: string;

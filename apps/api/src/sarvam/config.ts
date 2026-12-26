@@ -40,7 +40,6 @@ export const FRONTEND_LANGUAGE_TO_SARVAM: Record<string, string> = {
   en: 'en-IN',
 } as const;
 
-export type SupportedLanguage = keyof typeof FRONTEND_LANGUAGE_TO_SARVAM;
 
 /** All Sarvam BCP-47 codes the application supports. */
 export const SUPPORTED_SARVAM_CODES: ReadonlySet<string> = new Set(
@@ -122,8 +121,6 @@ export function loadSarvamConfig(input: SarvamConfigInput = {}): SarvamConfig {
     isConfigured: apiKey !== undefined && apiKey.length > 0,
   };
 }
-
-export const SARVAM_NOT_CONFIGURED = 'SARVAM_NOT_CONFIGURED';
 
 export const SARVAM_LIMITS = {
   /** Saaras v4 REST: 30 seconds per recording (Taalmel caps recordings at 15s). */

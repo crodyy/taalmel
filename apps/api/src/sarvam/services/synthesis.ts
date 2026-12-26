@@ -2,10 +2,10 @@ import { AppError } from '../../errors/app-error.js';
 import type { SarvamAI } from 'sarvamai';
 import type { SarvamClientPort } from '../client.js';
 import type { SynthesisResult } from '../types.js';
-import { toSarvamLanguageCode } from '../config.js';
+import { SARVAM_MODELS, toSarvamLanguageCode } from '../config.js';
 import { mapProviderError } from '../errors.js';
 
-const SYNTHESIS_MODEL = 'bulbul:v4-flash';
+const SYNTHESIS_MODEL = SARVAM_MODELS.synthesis;
 const OUTPUT_AUDIO_CODEC = 'wav';
 
 interface SynthesisInput {

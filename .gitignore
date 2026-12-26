@@ -31,5 +31,6 @@ public/designsys/
 
 # Editor and OS files
 .DS_Store
+skills-lock.json
 .idea/
 .vscode/
