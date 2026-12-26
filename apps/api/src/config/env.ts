@@ -52,6 +52,9 @@ export const envSchema = z.object({
   LOG_LEVEL: z.enum(LOG_LEVELS).default('info'),
   WEB_ORIGINS: webOriginsSchema,
   DATABASE_URL: databaseUrlSchema,
+  SARVAM_API_KEY: z.string().trim().min(1, 'must not be empty').optional(),
+  SARVAM_TIMEOUT_SECONDS: z.coerce.number().int().min(1).default(45),
+  SARVAM_MAX_RETRIES: z.coerce.number().int().min(0).default(2),
 });
 
 export type Env = z.infer<typeof envSchema>;

@@ -314,6 +314,18 @@ export class RoomService {
     return authenticated.member;
   }
 
+  /**
+   * Authenticate a bearer token for a room and return the active member.
+   * Reuses the existing session validation logic without building full room state.
+   */
+  async authenticateRoomMember(
+    code: string,
+    token: string | null,
+  ): Promise<StoredMember> {
+    const room = await this.requireRoom(code);
+    return this.requireSession(room, token);
+  }
+
   private async buildState(room: RoomRecord): Promise<RoomState> {
     const members = await this.store.listActiveMembers(room.id);
 

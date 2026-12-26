@@ -26,6 +26,9 @@ describe('environment validation', () => {
       LOG_LEVEL: 'info',
       WEB_ORIGINS: ['http://localhost:3000'],
       DATABASE_URL: databaseUrl,
+      SARVAM_API_KEY: undefined,
+      SARVAM_TIMEOUT_SECONDS: 45,
+      SARVAM_MAX_RETRIES: 2,
     });
   });
 
@@ -56,6 +59,9 @@ describe('environment validation', () => {
         'http://localhost:3001',
       ],
       DATABASE_URL: databaseUrl,
+      SARVAM_API_KEY: undefined,
+      SARVAM_TIMEOUT_SECONDS: 45,
+      SARVAM_MAX_RETRIES: 2,
     });
   });
 

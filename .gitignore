@@ -12,6 +12,9 @@ dist/
 # Test output
 coverage/
 
+# Sarvam smoke test output
+apps/api/.local/
+
 # Environment files
 .env*
 !.env.example

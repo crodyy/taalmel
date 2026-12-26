@@ -12,14 +12,18 @@
     "start": "node dist/server.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "sarvam:smoke": "tsx scripts/sarvam-smoke.ts"
   },
   "dependencies": {
     "@fastify/cors": "^11.4.3",
     "@fastify/helmet": "^13.2.1",
+    "@fastify/multipart": "^10.1.10",
+    "@fastify/rate-limit": "^11.3.1",
     "fastify": "^5.12.10",
     "pg": "^8.23.1",
     "pino": "^10.4.0",
+    "sarvamai": "^1.1.25",
     "socket.io": "^4.8.4",
     "zod": "^4.6.7"
   },
