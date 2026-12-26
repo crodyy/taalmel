@@ -74,10 +74,7 @@ const MOCK_TRANSCRIPTS: Record<Language, string> = GATE_TEXT;
 
 /** Any gate-sentence variant maps to the full per-language set. */
 const MOCK_TRANSLATIONS: Record<string, Record<Language, string>> =
-  Object.fromEntries(Object.values(GATE_TEXT).map((s) => [s, GATE_TEXT])) as Record<
-    string,
-    Record<Language, string>
-  >;
+  Object.fromEntries(Object.values(GATE_TEXT).map((s) => [s, GATE_TEXT]));
 // The typed English variant used in earlier demos:
 MOCK_TRANSLATIONS["I need two volunteers at the main gate"] = GATE_TEXT;
 
@@ -148,7 +145,7 @@ class MockTransport implements Transport {
 
   sendMessage(code: string, sender: Member, input: { text?: string; duration?: number }) {
     const c = code.toUpperCase();
-    const isVoice = input.duration != null;
+    const isVoice = input.duration !== undefined && input.duration !== null;
     const msg: Message = {
       id: uid(),
       senderId: sender.id,
