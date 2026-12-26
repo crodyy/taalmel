@@ -32,12 +32,26 @@ const webOriginsSchema = z
   .transform((value) => value.split(',').map((origin) => origin.trim()))
   .pipe(z.array(webOriginSchema).min(1, 'must contain at least one origin'));
 
+const databaseUrlSchema = z
+  .string()
+  .trim()
+  .min(1, 'must not be empty')
+  .refine((value) => {
+    try {
+      const url = new URL(value);
+      return url.protocol === 'postgres:' || url.protocol === 'postgresql:';
+    } catch {
+      return false;
+    }
+  }, 'must be a postgres:// or postgresql:// URL');
+
 export const envSchema = z.object({
   NODE_ENV: z.enum(NODE_ENVS).default('development'),
   HOST: z.string().trim().min(1, 'must not be empty').default('0.0.0.0'),
   PORT: z.coerce.number().int().min(1).max(65535).default(4000),
   LOG_LEVEL: z.enum(LOG_LEVELS).default('info'),
   WEB_ORIGINS: webOriginsSchema,
+  DATABASE_URL: databaseUrlSchema,
 });
 
 export type Env = z.infer<typeof envSchema>;

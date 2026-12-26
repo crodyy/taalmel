@@ -2,7 +2,9 @@ import { fileURLToPath } from 'node:url';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from './app.js';
 import { loadEnv } from './config/env.js';
+import { createDatabasePool } from './db/pool.js';
 import { createLogger } from './lib/logger.js';
+import { PostgresRoomStore } from './rooms/postgres-store.js';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 const ENV_FILE_PATH = fileURLToPath(new URL('../.env', import.meta.url));
@@ -67,7 +69,9 @@ function registerShutdownHandlers(app: FastifyInstance): void {
 async function start(): Promise<void> {
   loadEnvFileIfPresent();
   const env = loadEnv();
-  const app = buildApp(env);
+  const pool = createDatabasePool(env.DATABASE_URL);
+  const roomStore = new PostgresRoomStore(pool);
+  const app = buildApp(env, { roomStore });
 
   registerShutdownHandlers(app);
 

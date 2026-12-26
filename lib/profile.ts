@@ -1,11 +1,11 @@
-import type { Member, Profile, RoomState } from "./types";
+import type { Member, Profile, RoomState } from './types';
 
-const PROFILE_KEY = "taalmel:profile";
-const RECENT_KEY = "taalmel:recent-rooms";
-const sessionKey = (code: string) => `taalmel:session:${code}`;
+const PROFILE_KEY = 'taalmel:profile';
+const RECENT_KEY = 'taalmel:recent-rooms';
+const sessionKey = (code: string) => `taalmel:session:${code.toUpperCase()}`;
 
 export function uid(): string {
-  return typeof crypto !== "undefined" && "randomUUID" in crypto
+  return typeof crypto !== 'undefined' && 'randomUUID' in crypto
     ? crypto.randomUUID()
     : `id-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
@@ -23,42 +23,68 @@ export function saveProfile(p: Profile) {
   localStorage.setItem(PROFILE_KEY, JSON.stringify(p));
 }
 
-/** Per-tab member identity: lets two tabs on one device be two different people. */
-export function loadSessionMember(code: string): Member | null {
+export interface RoomSession {
+  member: Member;
+  token: string;
+}
+
+/** Per-tab member identity and room-scoped session token. */
+export function loadSession(code: string): RoomSession | null {
   try {
     const raw = sessionStorage.getItem(sessionKey(code));
-    return raw ? (JSON.parse(raw) as Member) : null;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      'member' in parsed &&
+      'token' in parsed &&
+      typeof (parsed as { token?: unknown }).token === 'string'
+    ) {
+      return parsed as RoomSession;
+    }
+    return null;
   } catch {
     return null;
   }
 }
 
-export function saveSessionMember(code: string, m: Member) {
-  sessionStorage.setItem(sessionKey(code), JSON.stringify(m));
+export function saveSession(code: string, session: RoomSession) {
+  sessionStorage.setItem(sessionKey(code), JSON.stringify(session));
 }
 
-export function clearSessionMember(code: string) {
+export function loadSessionMember(code: string): Member | null {
+  return loadSession(code)?.member ?? null;
+}
+
+export function clearSession(code: string) {
   sessionStorage.removeItem(sessionKey(code));
 }
 
-export interface RecentRoom { code: string; name: string; lastAt: number }
+/** Kept for callers that only need the member identity. */
+export function clearSessionMember(code: string) {
+  clearSession(code);
+}
+
+export interface RecentRoom {
+  code: string;
+  name: string;
+  lastAt: number;
+}
 
 export function loadRecentRooms(): RecentRoom[] {
   try {
-    return JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]") as RecentRoom[];
+    return JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]') as RecentRoom[];
   } catch {
     return [];
   }
 }
 
 export function rememberRoom(code: string, name: string) {
-  const rooms = loadRecentRooms().filter((r) => r.code !== code);
-  rooms.unshift({ code, name, lastAt: Date.now() });
+  const upper = code.toUpperCase();
+  const rooms = loadRecentRooms().filter((r) => r.code !== upper);
+  rooms.unshift({ code: upper, name, lastAt: Date.now() });
   localStorage.setItem(RECENT_KEY, JSON.stringify(rooms.slice(0, 12)));
-}
-
-export function roomCode(): string {
-  return Math.random().toString(36).slice(2, 8).toUpperCase();
 }
 
 export { sessionKey };
