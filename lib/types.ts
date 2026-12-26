@@ -1,0 +1,97 @@
+/** All 11 PDF "voice" languages. Mock translations cover hi/te/en + the demo phrase in all; real coverage is backend-tested per language (see frontend.md). */
+export type Language =
+  | "hi" | "bn" | "ta" | "te" | "mr" | "gu"
+  | "kn" | "ml" | "pa" | "or" | "en";
+export type Role = "organizer" | "volunteer";
+
+export interface Member {
+  id: string;
+  name: string;
+  language: Language;
+  role: Role;
+}
+
+/** Local device profile (Account page). No login/auth yet. */
+export interface Profile {
+  id: string;
+  name: string;
+  language: Language;
+  role: Role;
+}
+
+export type MessageStatus = "pending" | "sent" | "failed";
+
+export interface Rendition {
+  language: Language;
+  text: string;
+  /** speech audio ready (real backend: TTS asset). Mock: text ready. */
+  audioReady: boolean;
+}
+
+export interface Message {
+  id: string;
+  senderId: string;
+  sourceLanguage: Language;
+  sourceText: string;
+  status: MessageStatus;
+  createdAt: number;
+  /** seconds, when sent via microphone (mock phase: no synced audio) */
+  duration?: number;
+  renditions: Rendition[];
+  taskId?: string;
+}
+
+export type TaskStatus = "draft" | "published" | "closed" | "cancelled";
+
+export interface TaskResponse {
+  memberId: string;
+  accepted: boolean;
+  done: boolean;
+}
+
+export interface Task {
+  id: string;
+  sourceMessageId: string;
+  createdBy: string;
+  action: string;
+  location: string;
+  headcount: number;
+  status: TaskStatus;
+  responses: TaskResponse[];
+}
+
+export interface RoomState {
+  code: string;
+  name: string;
+  members: Member[];
+  messages: Message[];
+  tasks: Task[];
+}
+
+export const LANGUAGES: { value: Language; label: string }[] = [
+  { value: "hi", label: "हिन्दी · Hindi" },
+  { value: "bn", label: "বাংলা · Bengali" },
+  { value: "ta", label: "தமிழ் · Tamil" },
+  { value: "te", label: "తెలుగు · Telugu" },
+  { value: "mr", label: "मराठी · Marathi" },
+  { value: "gu", label: "ગુજરાતી · Gujarati" },
+  { value: "kn", label: "ಕನ್ನಡ · Kannada" },
+  { value: "ml", label: "മലയാളം · Malayalam" },
+  { value: "pa", label: "ਪੰਜਾਬੀ · Punjabi" },
+  { value: "or", label: "ଓଡ଼ିଆ · Odia" },
+  { value: "en", label: "English" },
+];
+
+export const LANGUAGE_NAMES: Record<Language, string> = {
+  hi: "Hindi",
+  bn: "Bengali",
+  ta: "Tamil",
+  te: "Telugu",
+  mr: "Marathi",
+  gu: "Gujarati",
+  kn: "Kannada",
+  ml: "Malayalam",
+  pa: "Punjabi",
+  or: "Odia",
+  en: "English",
+};

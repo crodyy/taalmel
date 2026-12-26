@@ -1,0 +1,230 @@
+"use client";
+
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import type { Language, Member, Message, RoomState, Task } from "@/lib/types";
+import { LANGUAGES, LANGUAGE_NAMES } from "@/lib/types";
+import {
+  clearSessionMember,
+  loadRecentRooms,
+  loadSessionMember,
+  saveSessionMember,
+  uid,
+} from "@/lib/profile";
+import { transport } from "@/lib/transport";
+import MessageItem from "@/components/MessageItem";
+import TaskCard from "@/components/TaskCard";
+import TalkBar from "@/components/TalkBar";
+import { CharacterAvatar, MicIcon } from "@/components/Icons";
+
+function RoomInner() {
+  const router = useRouter();
+  const params = useSearchParams();
+  const code = (params.get("room") || "").toUpperCase();
+
+  const [me, setMe] = useState<Member | null>(null);
+  const [room, setRoom] = useState<RoomState | null>(null);
+  const [query, setQuery] = useState("");
+  const [catchup, setCatchup] = useState("");
+  const feedRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!code) { router.replace("/"); return; }
+    const member = loadSessionMember(code);
+    if (!member) { router.replace(`/join?room=${code}`); return; }
+    setMe(member);
+    setRoom(transport.load(code));
+    transport.join(code, member);
+    const unsub = transport.subscribe(code, setRoom);
+    return unsub;
+  }, [code, router]);
+
+  const visibleMessages = useMemo(() => {
+    if (!room) return [];
+    const q = query.trim().toLowerCase();
+    if (!q) return room.messages;
+    return room.messages.filter(
+      (m) =>
+        m.sourceText.toLowerCase().includes(q) ||
+        m.renditions.some((r) => r.text.toLowerCase().includes(q)),
+    );
+  }, [room, query]);
+
+  useEffect(() => {
+    feedRef.current?.scrollTo({ top: feedRef.current.scrollHeight, behavior: "smooth" });
+  }, [visibleMessages.length]);
+
+  const activeTask = useMemo<Task | undefined>(() => {
+    if (!room || !me) return undefined;
+    const visible = room.tasks.filter(
+      (t) => t.status !== "cancelled" && (t.status !== "draft" || t.createdBy === me.id),
+    );
+    return visible[visible.length - 1];
+  }, [room, me]);
+
+  if (!me || !room) return <p className="muted">Loading channel…</p>;
+
+  const changeLanguage = (language: Language) => {
+    const updated = { ...me, language };
+    setMe(updated);
+    saveSessionMember(code, updated);
+    transport.updateMember(code, updated);
+  };
+
+  const leave = () => {
+    clearSessionMember(code);
+    router.push("/");
+  };
+
+  const createTaskFrom = (message: Message) => {
+    transport.updateTask(code, {
+      id: uid(),
+      sourceMessageId: message.id,
+      createdBy: me.id,
+      action: "Volunteers needed",
+      location: /gate/i.test(message.sourceText) ? "Main gate" : "",
+      headcount: 2,
+      status: "draft",
+      responses: [],
+    });
+  };
+
+  const runCatchup = () => {
+    if (room.messages.length === 0) {
+      setCatchup("No messages yet to summarise.");
+      return;
+    }
+    const last = room.messages.slice(-3);
+    setCatchup(
+      `Last ${last.length} message${last.length === 1 ? "" : "s"}: ` +
+        last.map((m) => m.sourceText || "(voice message)").join(" · "),
+    );
+  };
+
+  const recent = loadRecentRooms();
+
+  const taskCard = activeTask ? (
+    <TaskCard
+      task={activeTask}
+      members={room.members}
+      me={me}
+      onUpdate={(t) => transport.updateTask(code, t)}
+      onRespond={(action) => transport.respond(code, activeTask.id, me.id, action)}
+    />
+  ) : null;
+
+  const membersCard = (
+    <section className="members-card" aria-label="In this channel">
+      <h2>In this channel</h2>
+      <ul className="members">
+        {room.members.map((m) => (
+          <li key={m.id}>
+            <CharacterAvatar kind={m.language} size={42} />
+            <span className="who">
+              <strong>{m.name}{m.id === me.id ? " (you)" : ""}</strong>
+              <span className="muted">{LANGUAGE_NAMES[m.language]}</span>
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+
+  return (
+    <div className="room-shell">
+      <aside className="sidebar" aria-label="Channels">
+        <a className="sidebar__brand" href="/">Taalmel</a>
+        <ul className="channelnav">
+          {recent.map((r) => (
+            <li key={r.code}>
+              <a href={`/room?room=${r.code}`} aria-current={r.code === code ? "page" : undefined}>
+                {r.name}
+              </a>
+            </li>
+          ))}
+          {!recent.some((r) => r.code === code) && (
+            <li><a href={`/room?room=${code}`} aria-current="page">{room.name}</a></li>
+          )}
+        </ul>
+      </aside>
+
+      <div className="room-main">
+        <div className="room__head">
+          <div>
+            <h1>{room.name}</h1>
+            <span className="muted">
+              {code} · {me.name} · listening in {LANGUAGE_NAMES[me.language]}
+            </span>
+          </div>
+          <div className="row" style={{ marginTop: 0 }}>
+            <label style={{ margin: 0, fontWeight: 400 }}>
+              <span className="muted">I listen in</span>{" "}
+              <select
+                value={me.language}
+                onChange={(e) => changeLanguage(e.target.value as Language)}
+                style={{ width: "auto", display: "inline-block", marginTop: 0, padding: "7px 10px" }}
+                aria-label="Listening language"
+              >
+                {LANGUAGES.map((l) => <option key={l.value} value={l.value}>{l.label}</option>)}
+              </select>
+            </label>
+            <button type="button" className="btn btn--ghost btn--small" onClick={leave}>Leave</button>
+          </div>
+        </div>
+
+        <div className="searchbox" style={{ marginTop: 14 }}>
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search messages"
+            aria-label="Search messages"
+          />
+        </div>
+
+        <button type="button" className="catchup" onClick={runCatchup}>
+          Catch me up on the last 30 minutes
+        </button>
+        {catchup && <p className="catchup__note" role="status">{catchup}</p>}
+
+        <div className="members-mobile">{membersCard}</div>
+
+        {/* task + members stack here on phones; on wide screens they also appear in the right rail via CSS order of .room-shell children */}
+        <div className="room-main__task">{taskCard}</div>
+
+        <div className="feed" ref={feedRef}>
+          {visibleMessages.length === 0 ? (
+            <div className="empty">
+              <p><MicIcon width={30} height={30} /></p>
+              <p>{query ? "No messages match your search." : "No messages yet."}</p>
+              <p>Hold the talk button and say: “Main gate pe do volunteers chahiye”.</p>
+            </div>
+          ) : (
+            visibleMessages.map((m) => (
+              <MessageItem key={m.id} message={m} members={room.members} me={me} onCreateTask={createTaskFrom} />
+            ))
+          )}
+        </div>
+
+        <TalkBar
+          listeningLanguage={LANGUAGE_NAMES[me.language]}
+          onSendText={(text) => transport.sendMessage(code, me, { text })}
+          onSendVoice={(duration) => transport.sendMessage(code, me, { duration })}
+        />
+      </div>
+
+      <aside className="rightrail" aria-label="Task and members">
+        {/* On phones the task card also renders in the main column; the rail duplicates it on wide screens only via CSS below */}
+        <div className="rightrail__task">{taskCard}</div>
+        {membersCard}
+      </aside>
+    </div>
+  );
+}
+
+export default function RoomPage() {
+  return (
+    <Suspense fallback={<p className="muted">Loading…</p>}>
+      <RoomInner />
+    </Suspense>
+  );
+}

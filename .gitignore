@@ -1,0 +1,10 @@
+node_modules/
+.next/
+out/
+.env*
+!.env.example
+shots/
+.agents/
+# Unused leftover design-system kit (still on disk locally; safe to ignore/delete)
+public/designsys/
+.DS_Store
