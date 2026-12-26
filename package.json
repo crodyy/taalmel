@@ -2,20 +2,43 @@
   "name": "taalmel",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.28.0",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
-    "start": "next start"
+    "dev:api": "pnpm --filter @taalmel/api dev",
+    "build": "pnpm build:web && pnpm build:api",
+    "build:web": "next build",
+    "build:api": "pnpm --filter @taalmel/api build",
+    "start:api": "pnpm --filter @taalmel/api start",
+    "typecheck": "pnpm typecheck:web && pnpm --filter @taalmel/api typecheck",
+    "typecheck:web": "tsc --noEmit",
+    "test": "pnpm --filter @taalmel/api test",
+    "test:api": "pnpm --filter @taalmel/api test",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "sarvam:smoke": "pnpm --filter @taalmel/api sarvam:smoke"
   },
   "dependencies": {
     "next": "^15.5.4",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "socket.io-client": "^4.8.4"
   },
   "devDependencies": {
-    "typescript": "^5.6.3",
+    "@eslint/js": "^10.0.1",
     "@types/node": "^22.10.0",
     "@types/react": "^19.1.0",
-    "@types/react-dom": "^19.1.0"
+    "@types/react-dom": "^19.1.0",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
+    "globals": "^17.15.1",
+    "prettier": "^3.10.3",
+    "typescript": "^5.6.3",
+    "typescript-eslint": "^8.77.0"
   }
 }

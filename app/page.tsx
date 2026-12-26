@@ -1,21 +1,24 @@
-"use client";
+'use client';
 
-import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
-import { loadProfile, loadRecentRooms, rememberRoom, roomCode, type RecentRoom } from "@/lib/profile";
-import { transport } from "@/lib/transport";
+import { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { loadProfile, loadRecentRooms, rememberRoom, type RecentRoom } from '@/lib/profile';
+import { transport } from '@/lib/transport';
+import { apiErrorMessage } from '@/lib/api';
 
 export default function LobbyPage() {
   const router = useRouter();
   const [ready, setReady] = useState(false);
   const [recent, setRecent] = useState<RecentRoom[]>([]);
-  const [roomName, setRoomName] = useState("Main Gate Crew");
-  const [joinCode, setJoinCode] = useState("");
-  const [copied, setCopied] = useState("");
+  const [roomName, setRoomName] = useState('Main Gate Crew');
+  const [joinCode, setJoinCode] = useState('');
+  const [copied, setCopied] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [error, setError] = useState('');
 
   useEffect(() => {
     if (!loadProfile()) {
-      router.replace("/account");
+      router.replace('/account');
       return;
     }
     setRecent(loadRecentRooms());
@@ -24,15 +27,31 @@ export default function LobbyPage() {
 
   if (!ready) return <p className="muted">Loading…</p>;
 
-  const create = () => {
-    const code = roomCode();
-    transport.load(code, roomName); // seed room record
-    rememberRoom(code, roomName.trim() || `Room ${code}`);
-    router.push(`/join?room=${code}`);
+  const create = async () => {
+    const name = roomName.trim();
+    if (!name) {
+      setError('Enter a channel name.');
+      return;
+    }
+
+    setCreating(true);
+    setError('');
+    try {
+      const room = await transport.createRoom(name);
+      rememberRoom(room.code, room.name);
+      router.push(`/join?room=${room.code}`);
+    } catch (err) {
+      setError(apiErrorMessage(err));
+      setCreating(false);
+    }
   };
 
   const join = () => {
-    const code = joinCode.trim().toUpperCase().replace(/.*room=/i, "").split(/[^A-Z0-9]/i)[0];
+    const code = joinCode
+      .trim()
+      .toUpperCase()
+      .replace(/.*room=/i, '')
+      .split(/[^A-Z0-9]/i)[0];
     if (code) router.push(`/join?room=${code}`);
   };
 
@@ -42,8 +61,8 @@ export default function LobbyPage() {
       await navigator.clipboard.writeText(link);
       setCopied(code);
     } catch {
-      setCopied("");
-      window.prompt("Copy this invite link:", link);
+      setCopied('');
+      window.prompt('Copy this invite link:', link);
     }
   };
 
@@ -63,7 +82,7 @@ export default function LobbyPage() {
                   <span className="muted">{r.code} →</span>
                 </a>
                 <button type="button" className="linkbtn" onClick={() => void copyInvite(r.code)}>
-                  {copied === r.code ? "Invite link copied" : "Copy invite link"}
+                  {copied === r.code ? 'Invite link copied' : 'Copy invite link'}
                 </button>
               </li>
             ))}
@@ -78,8 +97,20 @@ export default function LobbyPage() {
           <input value={roomName} onChange={(e) => setRoomName(e.target.value)} />
         </label>
         <div className="stack">
-          <button type="button" className="btn btn--primary" onClick={create}>Create &amp; join</button>
+          <button
+            type="button"
+            className="btn btn--primary"
+            disabled={creating}
+            onClick={() => void create()}
+          >
+            {creating ? 'Creating…' : 'Create & join'}
+          </button>
         </div>
+        {error && (
+          <p className="muted" role="alert">
+            {error}
+          </p>
+        )}
       </section>
 
       <section className="card">
@@ -94,7 +125,12 @@ export default function LobbyPage() {
           />
         </label>
         <div className="stack">
-          <button type="button" className="btn btn--primary" disabled={!joinCode.trim()} onClick={join}>
+          <button
+            type="button"
+            className="btn btn--primary"
+            disabled={!joinCode.trim()}
+            onClick={join}
+          >
             Continue to join
           </button>
         </div>

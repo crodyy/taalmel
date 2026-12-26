@@ -1,0 +1,86 @@
+import Fastify, { LogController, type FastifyInstance } from 'fastify';
+import multipart from '@fastify/multipart';
+import rateLimit from '@fastify/rate-limit';
+import type { Env } from './config/env.js';
+import { loadSarvamConfig, type SarvamConfig } from './sarvam/config.js';
+import { createSarvamClient } from './sarvam/client.js';
+import { createLoggerOptions } from './lib/logger.js';
+import { registerErrorHandler } from './middleware/error-handler.js';
+import { registerRequestId, REQUEST_ID_HEADER, resolveRequestId } from './middleware/request-id.js';
+import { registerSecurity } from './plugins/security.js';
+import { createRealtime } from './realtime/socket.js';
+import { roomRoutes } from './routes/rooms.js';
+import { aiRoutes } from './sarvam/routes.js';
+import { healthRoutes } from './routes/health.js';
+import { generateRoomCode, generateSessionToken } from './rooms/session.js';
+import { RoomService } from './rooms/service.js';
+import type { RoomStore } from './rooms/types.js';
+
+export interface BuildAppOptions {
+  roomStore: RoomStore;
+  generateRoomCode?: () => string;
+  generateSessionToken?: () => string;
+}
+
+export function buildApp(env: Env, options: BuildAppOptions): FastifyInstance {
+  const app = Fastify({
+    logger: createLoggerOptions(env),
+    logController: new LogController({ requestIdLogLabel: 'requestId' }),
+    requestIdHeader: false,
+    genReqId: (request) => resolveRequestId(request.headers[REQUEST_ID_HEADER]),
+  });
+
+  const roomService = new RoomService({
+    store: options.roomStore,
+    generateCode: options.generateRoomCode ?? generateRoomCode,
+    generateToken: options.generateSessionToken ?? generateSessionToken,
+  });
+  const realtime = createRealtime(app, env, roomService);
+
+  const sarvamConfig: SarvamConfig = loadSarvamConfig({
+    apiKey: env.SARVAM_API_KEY,
+    timeoutSeconds: env.SARVAM_TIMEOUT_SECONDS,
+    maxRetries: env.SARVAM_MAX_RETRIES,
+  });
+  const sarvamClient = createSarvamClient(sarvamConfig);
+
+  registerRequestId(app);
+  registerErrorHandler(app);
+  registerSecurity(app, env);
+
+  app.register(multipart, {
+    limits: {
+      fields: 10,
+      fileSize: 25 * 1024 * 1024, // 25 MB
+      files: 1,
+      headerPairs: 2000,
+    },
+  });
+
+  // Conservative rate limiting so a room member cannot consume unlimited
+  // Sarvam API credits. 30 requests per minute per client IP.
+  app.register(rateLimit, {
+    max: 30,
+    timeWindow: 60 * 1000,
+  });
+
+  app.register(healthRoutes, { prefix: '/api/v1' });
+  app.register(roomRoutes, {
+    prefix: '/api/v1',
+    roomService,
+    publisher: realtime.publisher,
+  });
+  app.register(aiRoutes, {
+    prefix: '/api/v1',
+    roomService,
+    sarvamClient,
+    sarvamConfig,
+  });
+
+  app.addHook('onClose', async () => {
+    await realtime.close();
+    await roomService.close();
+  });
+
+  return app;
+}

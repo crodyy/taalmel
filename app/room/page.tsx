@@ -1,42 +1,93 @@
-"use client";
+'use client';
 
-import { Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
-import type { Language, Member, Message, RoomState, Task } from "@/lib/types";
-import { LANGUAGES, LANGUAGE_NAMES } from "@/lib/types";
-import {
-  clearSessionMember,
-  loadRecentRooms,
-  loadSessionMember,
-  saveSessionMember,
-  uid,
-} from "@/lib/profile";
-import { transport } from "@/lib/transport";
-import MessageItem from "@/components/MessageItem";
-import TaskCard from "@/components/TaskCard";
-import TalkBar from "@/components/TalkBar";
-import { CharacterAvatar, MicIcon } from "@/components/Icons";
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import type { Language, Member, Message, RoomState, Task } from '@/lib/types';
+import { LANGUAGES, LANGUAGE_NAMES } from '@/lib/types';
+import { clearSession, loadRecentRooms, loadSession, uid } from '@/lib/profile';
+import { transport, type ConnectionStatus } from '@/lib/transport';
+import { ApiError, apiErrorMessage } from '@/lib/api';
+import MessageItem from '@/components/MessageItem';
+import TaskCard from '@/components/TaskCard';
+import TalkBar from '@/components/TalkBar';
+import { CharacterAvatar, MicIcon } from '@/components/Icons';
+
+function statusLabel(status: ConnectionStatus): string | null {
+  if (status === 'connected') return null;
+  if (status === 'connecting') return 'Connecting…';
+  if (status === 'reconnecting') return 'Reconnecting…';
+  return 'Disconnected';
+}
 
 function RoomInner() {
   const router = useRouter();
   const params = useSearchParams();
-  const code = (params.get("room") || "").toUpperCase();
+  const code = (params.get('room') || '').trim().toUpperCase();
 
   const [me, setMe] = useState<Member | null>(null);
   const [room, setRoom] = useState<RoomState | null>(null);
-  const [query, setQuery] = useState("");
-  const [catchup, setCatchup] = useState("");
+  const [query, setQuery] = useState('');
+  const [catchup, setCatchup] = useState('');
+  const [status, setStatus] = useState<ConnectionStatus>('connecting');
+  const [error, setError] = useState('');
+  const [leaving, setLeaving] = useState(false);
   const feedRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!code) { router.replace("/"); return; }
-    const member = loadSessionMember(code);
-    if (!member) { router.replace(`/join?room=${code}`); return; }
-    setMe(member);
-    setRoom(transport.load(code));
-    transport.join(code, member);
-    const unsub = transport.subscribe(code, setRoom);
-    return unsub;
+    if (!code) {
+      router.replace('/');
+      return;
+    }
+    const session = loadSession(code);
+    if (!session) {
+      router.replace(`/join?room=${code}`);
+      return;
+    }
+
+    setMe(session.member);
+    setRoom(null);
+    setError('');
+    setStatus('connecting');
+
+    let active = true;
+    let unsubscribe = () => {};
+
+    void (async () => {
+      try {
+        const state = await transport.load(code);
+        if (!active) return;
+        setRoom(state);
+        unsubscribe = transport.subscribe(
+          code,
+          (next) => {
+            if (!active) return;
+            setRoom(next);
+          },
+          {
+            onStatus: (next) => {
+              if (active) setStatus(next);
+            },
+            onError: (message) => {
+              if (active) setError(message);
+            },
+          },
+        );
+      } catch (err) {
+        if (!active) return;
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          clearSession(code);
+          router.replace(`/join?room=${code}`);
+          return;
+        }
+        setStatus('disconnected');
+        setError(apiErrorMessage(err));
+      }
+    })();
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, [code, router]);
 
   const visibleMessages = useMemo(() => {
@@ -51,29 +102,61 @@ function RoomInner() {
   }, [room, query]);
 
   useEffect(() => {
-    feedRef.current?.scrollTo({ top: feedRef.current.scrollHeight, behavior: "smooth" });
+    feedRef.current?.scrollTo({ top: feedRef.current.scrollHeight, behavior: 'smooth' });
   }, [visibleMessages.length]);
 
   const activeTask = useMemo<Task | undefined>(() => {
     if (!room || !me) return undefined;
     const visible = room.tasks.filter(
-      (t) => t.status !== "cancelled" && (t.status !== "draft" || t.createdBy === me.id),
+      (t) => t.status !== 'cancelled' && (t.status !== 'draft' || t.createdBy === me.id),
     );
     return visible[visible.length - 1];
   }, [room, me]);
 
-  if (!me || !room) return <p className="muted">Loading channel…</p>;
+  if (!me) return <p className="muted">Loading channel…</p>;
 
-  const changeLanguage = (language: Language) => {
+  if (!room) {
+    return (
+      <div>
+        <h1>Channel</h1>
+        {error ? (
+          <>
+            <p className="muted" role="alert">
+              {error}
+            </p>
+            <a href={`/join?room=${code}`}>Back to join</a>
+          </>
+        ) : (
+          <p className="muted">Loading channel…</p>
+        )}
+      </div>
+    );
+  }
+
+  const changeLanguage = async (language: Language) => {
+    const previous = me;
     const updated = { ...me, language };
     setMe(updated);
-    saveSessionMember(code, updated);
-    transport.updateMember(code, updated);
+    setError('');
+    try {
+      const saved = await transport.updateMember(code, updated);
+      setMe(saved);
+    } catch (err) {
+      setMe(previous);
+      setError(apiErrorMessage(err));
+    }
   };
 
-  const leave = () => {
-    clearSessionMember(code);
-    router.push("/");
+  const leave = async () => {
+    setLeaving(true);
+    setError('');
+    try {
+      await transport.leave(code, me.id);
+      router.push('/');
+    } catch (err) {
+      setError(apiErrorMessage(err));
+      setLeaving(false);
+    }
   };
 
   const createTaskFrom = (message: Message) => {
@@ -81,27 +164,28 @@ function RoomInner() {
       id: uid(),
       sourceMessageId: message.id,
       createdBy: me.id,
-      action: "Volunteers needed",
-      location: /gate/i.test(message.sourceText) ? "Main gate" : "",
+      action: 'Volunteers needed',
+      location: /gate/i.test(message.sourceText) ? 'Main gate' : '',
       headcount: 2,
-      status: "draft",
+      status: 'draft',
       responses: [],
     });
   };
 
   const runCatchup = () => {
     if (room.messages.length === 0) {
-      setCatchup("No messages yet to summarise.");
+      setCatchup('No messages yet to summarise.');
       return;
     }
     const last = room.messages.slice(-3);
     setCatchup(
-      `Last ${last.length} message${last.length === 1 ? "" : "s"}: ` +
-        last.map((m) => m.sourceText || "(voice message)").join(" · "),
+      `Last ${last.length} message${last.length === 1 ? '' : 's'}: ` +
+        last.map((m) => m.sourceText || '(voice message)').join(' · '),
     );
   };
 
   const recent = loadRecentRooms();
+  const connectionNote = statusLabel(status);
 
   const taskCard = activeTask ? (
     <TaskCard
@@ -121,7 +205,10 @@ function RoomInner() {
           <li key={m.id}>
             <CharacterAvatar kind={m.language} size={42} />
             <span className="who">
-              <strong>{m.name}{m.id === me.id ? " (you)" : ""}</strong>
+              <strong>
+                {m.name}
+                {m.id === me.id ? ' (you)' : ''}
+              </strong>
               <span className="muted">{LANGUAGE_NAMES[m.language]}</span>
             </span>
           </li>
@@ -133,17 +220,23 @@ function RoomInner() {
   return (
     <div className="room-shell">
       <aside className="sidebar" aria-label="Channels">
-        <a className="sidebar__brand" href="/">Taalmel</a>
+        <a className="sidebar__brand" href="/">
+          Taalmel
+        </a>
         <ul className="channelnav">
           {recent.map((r) => (
             <li key={r.code}>
-              <a href={`/room?room=${r.code}`} aria-current={r.code === code ? "page" : undefined}>
+              <a href={`/room?room=${r.code}`} aria-current={r.code === code ? 'page' : undefined}>
                 {r.name}
               </a>
             </li>
           ))}
           {!recent.some((r) => r.code === code) && (
-            <li><a href={`/room?room=${code}`} aria-current="page">{room.name}</a></li>
+            <li>
+              <a href={`/room?room=${code}`} aria-current="page">
+                {room.name}
+              </a>
+            </li>
           )}
         </ul>
       </aside>
@@ -158,19 +251,41 @@ function RoomInner() {
           </div>
           <div className="row" style={{ marginTop: 0 }}>
             <label style={{ margin: 0, fontWeight: 400 }}>
-              <span className="muted">I listen in</span>{" "}
+              <span className="muted">I listen in</span>{' '}
               <select
                 value={me.language}
-                onChange={(e) => changeLanguage(e.target.value as Language)}
-                style={{ width: "auto", display: "inline-block", marginTop: 0, padding: "7px 10px" }}
+                onChange={(e) => void changeLanguage(e.target.value as Language)}
+                style={{
+                  width: 'auto',
+                  display: 'inline-block',
+                  marginTop: 0,
+                  padding: '7px 10px',
+                }}
                 aria-label="Listening language"
               >
-                {LANGUAGES.map((l) => <option key={l.value} value={l.value}>{l.label}</option>)}
+                {LANGUAGES.map((l) => (
+                  <option key={l.value} value={l.value}>
+                    {l.label}
+                  </option>
+                ))}
               </select>
             </label>
-            <button type="button" className="btn btn--ghost btn--small" onClick={leave}>Leave</button>
+            <button
+              type="button"
+              className="btn btn--ghost btn--small"
+              disabled={leaving}
+              onClick={() => void leave()}
+            >
+              {leaving ? 'Leaving…' : 'Leave'}
+            </button>
           </div>
         </div>
+
+        {(connectionNote || error) && (
+          <p className="muted" role={error ? 'alert' : 'status'}>
+            {error || connectionNote}
+          </p>
+        )}
 
         <div className="searchbox" style={{ marginTop: 14 }}>
           <input
@@ -184,7 +299,11 @@ function RoomInner() {
         <button type="button" className="catchup" onClick={runCatchup}>
           Catch me up on the last 30 minutes
         </button>
-        {catchup && <p className="catchup__note" role="status">{catchup}</p>}
+        {catchup && (
+          <p className="catchup__note" role="status">
+            {catchup}
+          </p>
+        )}
 
         <div className="members-mobile">{membersCard}</div>
 
@@ -194,13 +313,21 @@ function RoomInner() {
         <div className="feed" ref={feedRef}>
           {visibleMessages.length === 0 ? (
             <div className="empty">
-              <p><MicIcon width={30} height={30} /></p>
-              <p>{query ? "No messages match your search." : "No messages yet."}</p>
+              <p>
+                <MicIcon width={30} height={30} />
+              </p>
+              <p>{query ? 'No messages match your search.' : 'No messages yet.'}</p>
               <p>Hold the talk button and say: “Main gate pe do volunteers chahiye”.</p>
             </div>
           ) : (
             visibleMessages.map((m) => (
-              <MessageItem key={m.id} message={m} members={room.members} me={me} onCreateTask={createTaskFrom} />
+              <MessageItem
+                key={m.id}
+                message={m}
+                members={room.members}
+                me={me}
+                onCreateTask={createTaskFrom}
+              />
             ))
           )}
         </div>
