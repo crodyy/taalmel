@@ -29,8 +29,53 @@ export interface RoomState {
   code: string;
   name: string;
   members: Member[];
-  messages: unknown[];
+  messages: MessageView[];
   tasks: unknown[];
+}
+
+/** Frontend wire shape for one message (see lib/types.ts Message). */
+export interface MessageView {
+  id: string;
+  senderId: string;
+  sourceLanguage: Language;
+  sourceText: string;
+  status: string;
+  createdAt: number;
+  duration?: number;
+  hasAudio: boolean;
+  renditions: { language: Language; text: string; audioReady: boolean }[];
+}
+
+export interface StoredMessage {
+  id: string;
+  roomId: string;
+  clientId: string;
+  senderId: string;
+  sourceLanguage: Language;
+  sourceText: string;
+  status: string;
+  audio: Buffer | null;
+  audioContentType: string | null;
+  durationSeconds: number | null;
+  createdAt: string;
+}
+
+export interface NewMessageInput {
+  roomId: string;
+  clientId: string;
+  senderId: string;
+  sourceLanguage: Language;
+  sourceText: string;
+  audio: Buffer | null;
+  audioContentType: string | null;
+  durationSeconds: number | null;
+}
+
+export interface NewRenditionInput {
+  messageId: string;
+  language: Language;
+  text: string;
+  audio: Buffer | null;
 }
 
 export interface RoomPreview {
@@ -96,6 +141,17 @@ export interface RoomStore {
     input: MemberProfilePatch & { roomId: string; memberId: string },
   ): Promise<StoredMember>;
   markMemberLeft(roomId: string, memberId: string): Promise<StoredMember>;
+  insertMessage(input: NewMessageInput): Promise<StoredMessage>;
+  findMessageByClientId(roomId: string, clientId: string): Promise<StoredMessage | null>;
+  insertRendition(input: NewRenditionInput): Promise<void>;
+  listMessages(roomId: string): Promise<MessageView[]>;
+  getMessageAudio(
+    messageId: string,
+  ): Promise<{ roomId: string; audio: Buffer; contentType: string } | null>;
+  getRenditionAudio(
+    messageId: string,
+    language: Language,
+  ): Promise<{ roomId: string; audio: Buffer } | null>;
   close(): Promise<void>;
 }
 

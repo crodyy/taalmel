@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import type { Member, Message } from "@/lib/types";
+import type { Language, Member, Message } from "@/lib/types";
 import { LANGUAGE_NAMES } from "@/lib/types";
 import { CharacterAvatar, PlayIcon } from "@/components/Icons";
 
@@ -25,9 +25,10 @@ interface Props {
   members: Member[];
   me: Member;
   onCreateTask?: (message: Message) => void;
+  resolveAudioUrl?: (message: Message, kind: "original" | Language) => Promise<string>;
 }
 
-export default function MessageItem({ message, members, me, onCreateTask }: Props) {
+export default function MessageItem({ message, members, me, onCreateTask, resolveAudioUrl }: Props) {
   const [playing, setPlaying] = useState<"mine" | "original" | null>(null);
   const sender = members.find((m) => m.id === message.senderId);
   const own = message.senderId === me.id;
@@ -37,10 +38,23 @@ export default function MessageItem({ message, members, me, onCreateTask }: Prop
   const primaryText = mine?.text ?? message.sourceText;
   const showOriginalLine = message.sourceText && message.sourceText !== primaryText;
 
-  const play = (which: "mine" | "original") => {
+  const play = async (which: "mine" | "original") => {
     setPlaying(which);
-    if (which === "original") speak(message.sourceText, message.sourceLanguage);
-    else speak(primaryText, mine?.language ?? message.sourceLanguage);
+    const speakFallback = () => {
+      if (which === "original") speak(message.sourceText, message.sourceLanguage);
+      else speak(primaryText, mine?.language ?? message.sourceLanguage);
+    };
+    try {
+      if (resolveAudioUrl && which === "original" && message.hasAudio) {
+        void new Audio(await resolveAudioUrl(message, "original")).play();
+      } else if (resolveAudioUrl && which === "mine" && mine?.audioReady) {
+        void new Audio(await resolveAudioUrl(message, mine.language)).play();
+      } else {
+        speakFallback();
+      }
+    } catch {
+      speakFallback();
+    }
     window.setTimeout(() => setPlaying(null), 1800);
   };
 
@@ -71,11 +85,11 @@ export default function MessageItem({ message, members, me, onCreateTask }: Prop
         )}
 
         <div className="row">
-          <button type="button" className="linkbtn icontext" onClick={() => play("mine")} disabled={playing !== null}>
+          <button type="button" className="linkbtn icontext" onClick={() => void play("mine")} disabled={playing !== null}>
             <PlayIcon width={13} height={13} /> {playing === "mine" ? "Playing…" : "Play"}
           </button>
           {message.sourceText && (
-            <button type="button" className="linkbtn icontext" onClick={() => play("original")} disabled={playing !== null}>
+            <button type="button" className="linkbtn icontext" onClick={() => void play("original")} disabled={playing !== null}>
               <PlayIcon width={13} height={13} /> {playing === "original" ? "Playing…" : "Play original"}
             </button>
           )}

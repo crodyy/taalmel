@@ -5,7 +5,7 @@ import { MicIcon, XIcon } from "@/components/Icons";
 
 interface Props {
   onSendText: (text: string) => void;
-  onSendVoice: (durationSeconds: number) => void;
+  onSendVoice: (audio: Blob, durationSeconds: number) => void;
   /** e.g. "English" — rendered as "You are listening in English" under the button */
   listeningLanguage?: string;
   /** Messaging pipeline not wired yet (Milestone 4): controls render disabled. */
@@ -49,9 +49,15 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, di
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const rec = new MediaRecorder(stream);
+      const chunks: Blob[] = [];
+      rec.ondataavailable = (e) => {
+        if (e.data.size) chunks.push(e.data);
+      };
       rec.onstop = () => {
         const duration = Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000));
-        if (!cancelRef.current) onSendVoice(Math.min(duration, MAX_SECONDS));
+        if (!cancelRef.current) {
+          onSendVoice(new Blob(chunks, { type: rec.mimeType }), Math.min(duration, MAX_SECONDS));
+        }
         cleanup();
       };
       recorderRef.current = rec;

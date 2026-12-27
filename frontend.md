@@ -1,8 +1,9 @@
 # Taalmel — Frontend handoff for the backend engineer
 
 Last updated: 26 Dec 2026.
-Status: **Milestone 3 real room connectivity is wired (REST + Socket.IO + per-tab member
-sessions). Messaging/tasks and the Sarvam pipeline are still later milestones.**
+Status: **Rooms/members realtime (Milestone 3) and the messaging pipeline (Milestone 4
+slice A: voice/text → STT → per-language translate+TTS → persist → broadcast) are wired
+and live-verified against Supabase + Sarvam. Tasks are the next milestone.**
 Read with `plan.md` (product plan) and `README.md` (Milestone 3 backend/API contract).
 This file describes the frontend routes, types, transport, authentication storage and
 socket contracts. UI polish is still in progress (visual styling will keep changing);
@@ -40,7 +41,7 @@ Cross-phone testing requires a device-reachable `NEXT_PUBLIC_API_URL`, matching
 | Task UI                | Pinned/suggested task card in Room for v1; task detail page later if time                                                                                                                                                  | Ships the 2-of-2 flow fastest                                                      |
 | Backend wiring         | Real `Transport` over REST (`lib/api.ts`) + Socket.IO (`lib/transport.ts`)                                                                                                                                                 | UI talks only to the transport seam; room sync works across devices                |
 | Demo helpers           | **No auto-accept bots**                                                                                                                                                                                                    | Manual multi-session test only (see §8)                                            |
-| Playback (placeholder) | Browser `speechSynthesis`                                                                                                                                                                                                  | Real TTS audio replaces this per rendition in a later milestone                    |
+| Playback              | Server TTS audio per rendition (`GET …/renditions/:lang/audio`), `speechSynthesis` fallback                                                                                                                                  | Audio stored as bytea in Postgres for the demo; move to Storage signed URLs later  |
 | Languages in UI        | All 11 PDF "voice" languages selectable: `hi bn ta te mr gu kn ml pa or en`                                                                                                                                                | Messaging/translation pipeline is not implemented yet                              |
 | Navigation             | Floating thin frosted **dock** (icons only: Channels / logo / Account); hidden in the wide room layout, where a channels sidebar shows instead                                                                             | User direction, 26 Dec                                                             |
 | Visuals                | Warm "PDF" theme: cream ground, brown ink, terracotta accent, soft surface panels/cards, hairline borders. Inline SVG logos + flat `CharacterAvatar` portraits (`components/Icons.tsx`). **No emoji in the UI.**           | User shared `Taalmel app design.pdf`; styling still being polished                 |

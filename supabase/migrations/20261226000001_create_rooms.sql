@@ -35,3 +35,8 @@ create table if not exists room_members (
 create index if not exists room_members_active_room_idx
   on room_members (room_id)
   where left_at is null;
+
+-- Defense in depth: no policies = anon/authenticated roles get nothing via
+-- PostgREST. Our API connects as the postgres role (bypasses RLS), unaffected.
+alter table rooms enable row level security;
+alter table room_members enable row level security;

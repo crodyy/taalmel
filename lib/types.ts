@@ -35,6 +35,8 @@ export interface Message {
   sourceText: string;
   status: MessageStatus;
   createdAt: number;
+  /** original recording stored server-side and playable */
+  hasAudio?: boolean;
   /** seconds, when sent via microphone */
   duration?: number;
   renditions: Rendition[];

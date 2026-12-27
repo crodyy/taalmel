@@ -3,15 +3,17 @@ import {
   ApiError,
   apiBaseUrl,
   createRoom as createRoomApi,
+  fetchAudioBlob,
   fetchRoom,
   joinRoom as joinRoomApi,
   leaveRoom as leaveRoomApi,
   previewRoom,
+  sendRoomMessage,
   updateMember as updateMemberApi,
   type RoomPreview,
 } from './api';
-import { clearSession, loadSession, saveSession } from './profile';
-import type { Member, RoomState, Task } from './types';
+import { clearSession, loadSession, saveSession, uid } from './profile';
+import type { Language, Member, RoomState, Task } from './types';
 
 export type ConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'disconnected';
 
@@ -33,7 +35,12 @@ export interface Transport {
   join(code: string, member: Member): Promise<Member>;
   updateMember(code: string, member: Member): Promise<Member>;
   leave(code: string, memberId: string): Promise<void>;
-  sendMessage(code: string, sender: Member, input: { text?: string; duration?: number }): void;
+  sendMessage(
+    code: string,
+    sender: Member,
+    input: { text?: string; audio?: Blob; duration?: number },
+  ): Promise<void>;
+  fetchAudioUrl(code: string, messageId: string, kind: 'original' | Language): Promise<string>;
   updateTask(code: string, task: Task): void;
   respond(code: string, taskId: string, memberId: string, action: 'accept' | 'undo' | 'done'): void;
 }
@@ -215,9 +222,48 @@ class RealTransport implements Transport {
     clearSession(normalized);
   }
 
-  // Messaging and tasks arrive in later milestones; these keep the interface stable.
-  sendMessage(_code: string, _sender: Member, _input: { text?: string; duration?: number }): void {}
+  async sendMessage(
+    code: string,
+    sender: Member,
+    input: { text?: string; audio?: Blob; duration?: number },
+  ): Promise<void> {
+    const normalized = normalizeCode(code);
+    const session = loadSession(normalized);
+    if (!session) {
+      throw new ApiError(
+        401,
+        'UNAUTHENTICATED',
+        'Your session for this channel is missing. Please join again.',
+      );
+    }
+    void sender;
+    await sendRoomMessage(normalized, session.token, {
+      clientId: uid(),
+      ...(input.text !== undefined ? { text: input.text } : {}),
+      ...(input.audio !== undefined ? { audio: input.audio } : {}),
+      ...(input.duration !== undefined ? { durationSeconds: input.duration } : {}),
+    });
+  }
 
+  async fetchAudioUrl(
+    code: string,
+    messageId: string,
+    kind: 'original' | Language,
+  ): Promise<string> {
+    const normalized = normalizeCode(code);
+    const session = loadSession(normalized);
+    if (!session) {
+      throw new ApiError(
+        401,
+        'UNAUTHENTICATED',
+        'Your session for this channel is missing. Please join again.',
+      );
+    }
+    const blob = await fetchAudioBlob(normalized, messageId, kind, session.token);
+    return URL.createObjectURL(blob);
+  }
+
+  // Tasks arrive in a later milestone; this keeps the interface stable.
   updateTask(_code: string, _task: Task): void {}
 
   respond(

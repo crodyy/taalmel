@@ -50,6 +50,26 @@ export const updateMemberBodySchema = z
     { message: 'at least one field is required' },
   );
 
+/** Multipart (or JSON) fields for sending a message. */
+export const sendMessageFieldsSchema = z
+  .object({
+    clientId: memberIdSchema,
+    text: z.string().trim().min(1).max(4000).optional(),
+    durationSeconds: z.coerce.number().int().min(0).max(900).optional(),
+  })
+  .strict();
+
+export const messageParamsSchema = z.object({
+  code: roomCodeSchema,
+  messageId: z.string().uuid(),
+});
+
+export const renditionParamsSchema = z.object({
+  code: roomCodeSchema,
+  messageId: z.string().uuid(),
+  language: languageSchema,
+});
+
 export const socketJoinPayloadSchema = z
   .object({
     code: roomCodeSchema,

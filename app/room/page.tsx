@@ -333,17 +333,24 @@ function RoomInner() {
                 members={room.members}
                 me={me}
                 onCreateTask={createTaskFrom}
+                resolveAudioUrl={(msg, kind) => transport.fetchAudioUrl(code, msg.id, kind)}
               />
             ))
           )}
         </div>
 
-        <p className="muted talkbar__soon">Messaging coming soon — voice messages and translations aren’t wired yet.</p>
         <TalkBar
-          disabled
           listeningLanguage={LANGUAGE_NAMES[me.language]}
-          onSendText={(text) => transport.sendMessage(code, me, { text })}
-          onSendVoice={(duration) => transport.sendMessage(code, me, { duration })}
+          onSendText={(text) => {
+            void transport
+              .sendMessage(code, me, { text })
+              .catch((err) => setError(apiErrorMessage(err)));
+          }}
+          onSendVoice={(audio, duration) => {
+            void transport
+              .sendMessage(code, me, { audio, duration })
+              .catch((err) => setError(apiErrorMessage(err)));
+          }}
         />
       </div>
 

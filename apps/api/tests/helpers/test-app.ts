@@ -6,12 +6,17 @@ import {
   DuplicateMemberError,
   DuplicateRoomCodeError,
   type AuthenticatedMember,
+  type Language,
   type MemberProfileInput,
   type MemberProfilePatch,
+  type MessageView,
+  type NewMessageInput,
+  type NewRenditionInput,
   type NewStoredMemberInput,
   type RoomRecord,
   type RoomStore,
   type StoredMember,
+  type StoredMessage,
 } from '../../src/rooms/types.js';
 import { generateRoomCode, generateSessionToken } from '../../src/rooms/session.js';
 
@@ -22,6 +27,11 @@ export class MemoryRoomStore implements RoomStore {
   private readonly rooms = new Map<string, RoomRecord>();
   private readonly members = new Map<string, StoredMember>();
   private readonly tokenOwners = new Map<string, string>();
+  private readonly messages = new Map<string, StoredMessage>();
+  private readonly renditions = new Map<
+    string,
+    { language: Language; text: string; audio: Buffer | null }[]
+  >();
 
   private memberKey(roomId: string, memberId: string): string {
     return `${roomId}:${memberId}`;
@@ -179,6 +189,98 @@ export class MemoryRoomStore implements RoomStore {
     };
     this.members.set(key, updated);
     return { ...updated };
+  }
+
+  async insertMessage(input: NewMessageInput): Promise<StoredMessage> {
+    await Promise.resolve();
+    const existing = await this.findMessageByClientId(input.roomId, input.clientId);
+    if (existing !== null) {
+      return existing;
+    }
+    const message: StoredMessage = {
+      id: randomUUID(),
+      roomId: input.roomId,
+      clientId: input.clientId,
+      senderId: input.senderId,
+      sourceLanguage: input.sourceLanguage,
+      sourceText: input.sourceText,
+      status: 'sent',
+      audio: input.audio,
+      audioContentType: input.audioContentType,
+      durationSeconds: input.durationSeconds,
+      createdAt: new Date().toISOString(),
+    };
+    this.messages.set(message.id, message);
+    return { ...message };
+  }
+
+  async findMessageByClientId(roomId: string, clientId: string): Promise<StoredMessage | null> {
+    await Promise.resolve();
+    for (const m of this.messages.values()) {
+      if (m.roomId === roomId && m.clientId === clientId) {
+        return { ...m };
+      }
+    }
+    return null;
+  }
+
+  async insertRendition(input: NewRenditionInput): Promise<void> {
+    await Promise.resolve();
+    const list = this.renditions.get(input.messageId) ?? [];
+    if (!list.some((r) => r.language === input.language)) {
+      list.push({ language: input.language, text: input.text, audio: input.audio });
+      this.renditions.set(input.messageId, list);
+    }
+  }
+
+  async listMessages(roomId: string): Promise<MessageView[]> {
+    await Promise.resolve();
+    return [...this.messages.values()]
+      .filter((m) => m.roomId === roomId)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .map((m) => ({
+        id: m.id,
+        senderId: m.senderId,
+        sourceLanguage: m.sourceLanguage,
+        sourceText: m.sourceText,
+        status: m.status,
+        createdAt: new Date(m.createdAt).getTime(),
+        ...(m.durationSeconds !== null ? { duration: m.durationSeconds } : {}),
+        hasAudio: m.audio !== null,
+        renditions: (this.renditions.get(m.id) ?? []).map((r) => ({
+          language: r.language,
+          text: r.text,
+          audioReady: r.audio !== null,
+        })),
+      }));
+  }
+
+  async getMessageAudio(
+    messageId: string,
+  ): Promise<{ roomId: string; audio: Buffer; contentType: string } | null> {
+    await Promise.resolve();
+    const m = this.messages.get(messageId);
+    if (m === undefined || m.audio === null) {
+      return null;
+    }
+    return {
+      roomId: m.roomId,
+      audio: m.audio,
+      contentType: m.audioContentType ?? 'application/octet-stream',
+    };
+  }
+
+  async getRenditionAudio(
+    messageId: string,
+    language: Language,
+  ): Promise<{ roomId: string; audio: Buffer } | null> {
+    await Promise.resolve();
+    const m = this.messages.get(messageId);
+    const r = (this.renditions.get(messageId) ?? []).find((x) => x.language === language);
+    if (m === undefined || r === undefined || r.audio === null) {
+      return null;
+    }
+    return { roomId: m.roomId, audio: r.audio };
   }
 
   async close(): Promise<void> {

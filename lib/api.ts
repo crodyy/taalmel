@@ -156,3 +156,66 @@ export function leaveRoom(
     },
   );
 }
+
+async function sendAndParseError(response: Response): Promise<void> {
+  if (response.ok) return;
+  const text = await response.text();
+  let data: ErrorResponse;
+  try {
+    data = text ? (JSON.parse(text) as ErrorResponse) : {};
+  } catch {
+    data = {};
+  }
+  throw new ApiError(
+    response.status,
+    data.code ?? 'REQUEST_FAILED',
+    data.message ?? 'The request failed. Please try again.',
+  );
+}
+
+export async function sendRoomMessage(
+  code: string,
+  token: string,
+  input: { clientId: string; text?: string; audio?: Blob; durationSeconds?: number },
+): Promise<void> {
+  const form = new FormData();
+  form.set('clientId', input.clientId);
+  if (input.text !== undefined) form.set('text', input.text);
+  if (input.durationSeconds !== undefined) form.set('durationSeconds', String(input.durationSeconds));
+  if (input.audio !== undefined) {
+    form.set('file', input.audio, 'recording.webm');
+  }
+  let response: Response;
+  try {
+    response = await fetch(`${apiBaseUrl()}/api/v1/rooms/${encodeURIComponent(code)}/messages`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: form,
+    });
+  } catch {
+    throw new ApiError(0, 'NETWORK_ERROR', 'Unable to reach the server. Check your connection and try again.');
+  }
+  await sendAndParseError(response);
+}
+
+export async function fetchAudioBlob(
+  code: string,
+  messageId: string,
+  kind: 'original' | Language,
+  token: string,
+): Promise<Blob> {
+  const path =
+    kind === 'original'
+      ? `/api/v1/rooms/${encodeURIComponent(code)}/messages/${encodeURIComponent(messageId)}/audio`
+      : `/api/v1/rooms/${encodeURIComponent(code)}/messages/${encodeURIComponent(messageId)}/renditions/${encodeURIComponent(kind)}/audio`;
+  let response: Response;
+  try {
+    response = await fetch(`${apiBaseUrl()}${path}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  } catch {
+    throw new ApiError(0, 'NETWORK_ERROR', 'Unable to reach the server. Check your connection and try again.');
+  }
+  await sendAndParseError(response);
+  return response.blob();
+}

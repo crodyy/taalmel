@@ -1,4 +1,9 @@
 import { AppError } from '../errors/app-error.js';
+import type { SarvamClientPort } from '../sarvam/client.js';
+import { transcribeAudio } from '../sarvam/services/transcription.js';
+import { translateText } from '../sarvam/services/translation.js';
+import { synthesizeSpeech } from '../sarvam/services/synthesis.js';
+import { sarvamNotConfigured } from '../sarvam/errors.js';
 import {
   generateRoomCode,
   generateSessionToken,
@@ -9,8 +14,10 @@ import {
 import {
   DuplicateRoomCodeError,
   DuplicateMemberError,
+  LANGUAGE_VALUES,
   toMember,
   type AuthenticatedMember,
+  type Language,
   type Member,
   type MemberProfileInput,
   type MemberProfilePatch,
@@ -23,10 +30,46 @@ import {
 
 const MAX_ROOM_CODE_ATTEMPTS = 8;
 
+// Bulbul v4-flash requires a language-specific speaker ID from its catalog
+// (verified against the live API error listing all valid speakers).
+// SARVAM_TTS_SPEAKER overrides every language when set. TTS failures degrade
+// to text-only renditions, so a wrong speaker never blocks messaging.
+const TTS_SPEAKERS: Record<Language, string> = {
+  hi: 'aayan_hi_conversational',
+  bn: 'roopa_bn_conversational',
+  ta: 'gokul_ta_narration',
+  te: 'kavitha_te_conversation',
+  mr: 'ishita_mr_conversational',
+  gu: 'pooja_gu_conversational',
+  kn: 'chaitra_kn_conversation',
+  ml: 'anagha_ml_companion',
+  pa: 'anand_pa_conversation',
+  or: 'debasish_or_narration',
+  en: 'amelia_en_conversational',
+};
+const TTS_SPEAKER_OVERRIDE = process.env.SARVAM_TTS_SPEAKER?.trim() || undefined;
+
+function toFrontendLanguage(code: string | null, fallback: Language): Language {
+  if (code === null) {
+    return fallback;
+  }
+  const base = code.split('-')[0] ?? '';
+  const key = base === 'od' ? 'or' : base;
+  return (LANGUAGE_VALUES as readonly string[]).includes(key) ? (key as Language) : fallback;
+}
+
 export interface RoomServiceOptions {
   store: RoomStore;
   generateCode?: () => string;
   generateToken?: () => string;
+  sarvamClient?: SarvamClientPort | null;
+}
+
+export interface SendMessageInput {
+  clientId: string;
+  text?: string;
+  audio?: { buffer: Buffer; filename: string; contentType: string };
+  durationSeconds?: number;
 }
 
 export interface JoinMemberResult {
@@ -60,11 +103,13 @@ export class RoomService {
   private readonly store: RoomStore;
   private readonly generateCode: () => string;
   private readonly generateToken: () => string;
+  private readonly sarvamClient: SarvamClientPort | null;
 
   constructor(options: RoomServiceOptions) {
     this.store = options.store;
     this.generateCode = options.generateCode ?? generateRoomCode;
     this.generateToken = options.generateToken ?? generateSessionToken;
+    this.sarvamClient = options.sarvamClient ?? null;
   }
 
   async close(): Promise<void> {
@@ -325,14 +370,135 @@ export class RoomService {
     return this.requireSession(room, token);
   }
 
+  /**
+   * Persist a message and build one rendition per distinct listener language.
+   * Voice input is transcribed first; translation/TTS failures degrade that
+   * rendition to the source text (audioReady=false) instead of failing the send.
+   * Idempotent on (room, clientId): a retry returns the existing message.
+   */
+  async sendMessage(
+    code: string,
+    token: string | null,
+    input: SendMessageInput,
+  ): Promise<{ roomCode: string; state: RoomState; duplicate: boolean }> {
+    const room = await this.requireRoom(code);
+    const member = await this.requireSession(room, token);
+
+    const existing = await this.store.findMessageByClientId(room.id, input.clientId);
+    if (existing !== null) {
+      return { roomCode: room.code, state: await this.buildState(room), duplicate: true };
+    }
+
+    let sourceText = input.text?.trim() ?? '';
+    let sourceLanguage: Language = member.language;
+
+    if (input.audio !== undefined) {
+      if (this.sarvamClient === null) {
+        throw sarvamNotConfigured();
+      }
+      const transcription = await transcribeAudio(this.sarvamClient, {
+        audio: input.audio.buffer,
+        filename: input.audio.filename,
+        contentType: input.audio.contentType,
+      });
+      sourceText = transcription.transcript.trim();
+      if (sourceText.length === 0) {
+        throw new AppError(400, 'EMPTY_TRANSCRIPT', 'No speech detected in the recording');
+      }
+      sourceLanguage = toFrontendLanguage(transcription.languageCode, member.language);
+    }
+
+    const stored = await this.store.insertMessage({
+      roomId: room.id,
+      clientId: input.clientId,
+      senderId: member.memberId,
+      sourceLanguage,
+      sourceText,
+      audio: input.audio?.buffer ?? null,
+      audioContentType: input.audio?.contentType ?? null,
+      durationSeconds: input.durationSeconds ?? null,
+    });
+
+    const active = await this.store.listActiveMembers(room.id);
+    const targets = [...new Set(active.map((m) => m.language))];
+    for (const language of targets) {
+      let text = sourceText;
+      if (language !== sourceLanguage && this.sarvamClient !== null) {
+        try {
+          text = (
+            await translateText(this.sarvamClient, {
+              text: sourceText,
+              sourceLanguageCode: sourceLanguage,
+              targetLanguageCode: language,
+              style: 'formal',
+            })
+          ).translatedText;
+        } catch {
+          // fall back to source text for this rendition
+          text = sourceText;
+        }
+      }
+      let audio: Buffer | null = null;
+      if (this.sarvamClient !== null && text.length > 0) {
+        try {
+          audio = (
+            await synthesizeSpeech(this.sarvamClient, {
+              text,
+              languageCode: language,
+              speaker: TTS_SPEAKER_OVERRIDE ?? TTS_SPEAKERS[language],
+            })
+          ).audio;
+        } catch {
+          // text-only rendition; frontend falls back to speechSynthesis
+          audio = null;
+        }
+      }
+      await this.store.insertRendition({ messageId: stored.id, language, text, audio });
+    }
+
+    return { roomCode: room.code, state: await this.buildState(room), duplicate: false };
+  }
+
+  async getMessageAudio(
+    code: string,
+    token: string | null,
+    messageId: string,
+  ): Promise<{ audio: Buffer; contentType: string }> {
+    const room = await this.requireRoom(code);
+    await this.requireSession(room, token);
+    const found = await this.store.getMessageAudio(messageId);
+    if (found === null || found.roomId !== room.id) {
+      throw new AppError(404, 'MESSAGE_NOT_FOUND', 'Message audio not found');
+    }
+    return { audio: found.audio, contentType: found.contentType };
+  }
+
+  async getRenditionAudio(
+    code: string,
+    token: string | null,
+    messageId: string,
+    language: Language,
+  ): Promise<Buffer> {
+    const room = await this.requireRoom(code);
+    await this.requireSession(room, token);
+    const found = await this.store.getRenditionAudio(messageId, language);
+    if (found === null || found.roomId !== room.id) {
+      throw new AppError(404, 'MESSAGE_NOT_FOUND', 'Rendition audio not found');
+    }
+    return found.audio;
+  }
+
   private async buildState(room: RoomRecord): Promise<RoomState> {
-    const members = await this.store.listActiveMembers(room.id);
+    const [members, messages] = await Promise.all([
+      this.store.listActiveMembers(room.id),
+      this.store.listMessages(room.id),
+    ]);
 
     return {
       code: room.code,
       name: room.name,
       members: members.map(toMember),
-      messages: [],
+      messages,
       tasks: [],
     };
   }

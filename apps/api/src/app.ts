@@ -30,19 +30,20 @@ export function buildApp(env: Env, options: BuildAppOptions): FastifyInstance {
     genReqId: (request) => resolveRequestId(request.headers[REQUEST_ID_HEADER]),
   });
 
-  const roomService = new RoomService({
-    store: options.roomStore,
-    generateCode: options.generateRoomCode ?? generateRoomCode,
-    generateToken: options.generateSessionToken ?? generateSessionToken,
-  });
-  const realtime = createRealtime(app, env, roomService);
-
   const sarvamConfig: SarvamConfig = loadSarvamConfig({
     apiKey: env.SARVAM_API_KEY,
     timeoutSeconds: env.SARVAM_TIMEOUT_SECONDS,
     maxRetries: env.SARVAM_MAX_RETRIES,
   });
   const sarvamClient = createSarvamClient(sarvamConfig);
+
+  const roomService = new RoomService({
+    store: options.roomStore,
+    generateCode: options.generateRoomCode ?? generateRoomCode,
+    generateToken: options.generateSessionToken ?? generateSessionToken,
+    sarvamClient,
+  });
+  const realtime = createRealtime(app, env, roomService);
 
   registerRequestId(app);
   registerErrorHandler(app);

@@ -52,6 +52,7 @@ export interface RealtimePublisher {
   publishMemberJoined(code: string, member: Member, state: RoomState): void;
   publishMemberUpdated(code: string, member: Member, state: RoomState): void;
   publishMemberLeft(code: string, memberId: string, state: RoomState): Promise<void>;
+  publishState(code: string, state: RoomState): void;
 }
 
 export interface Realtime {
@@ -157,6 +158,10 @@ export function createRealtime(
 
     publishMemberUpdated(code, member, state) {
       io.to(roomChannel(code)).emit('member:updated', { member, state });
+    },
+
+    publishState(code, state) {
+      io.to(roomChannel(code)).emit('room:state', state);
     },
 
     async publishMemberLeft(code, memberId, state) {
