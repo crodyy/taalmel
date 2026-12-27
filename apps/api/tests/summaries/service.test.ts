@@ -261,7 +261,7 @@ describe('generateStructuredSummary', () => {
     expect(suppliedText.startsWith('Keep this name and number: Riya 5pm')).toBe(true);
   });
 
-  it('drops source message IDs that were not supplied to the model', async () => {
+  it('rejects source message IDs that were not supplied to the model', async () => {
     const client = createMockSarvamClient({
       completionsV2: vi.fn(async () =>
         chatCompletion(
@@ -272,6 +272,31 @@ describe('generateStructuredSummary', () => {
             decisions: [],
             action_items: [],
             source_message_ids: ['m1', 'invented-id', 'm1'],
+          }),
+        ),
+      ),
+    }).client;
+
+    await expect(
+      generateStructuredSummary(client, {
+        messages: [message({ id: 'm1' })],
+        members: [],
+        windowMinutes: 30,
+      }),
+    ).rejects.toMatchObject({ code: 'SUMMARY_INVALID_SOURCE_IDS', statusCode: 502 });
+  });
+
+  it('deduplicates repeated valid source message IDs', async () => {
+    const client = createMockSarvamClient({
+      completionsV2: vi.fn(async () =>
+        chatCompletion(
+          JSON.stringify({
+            headline: 'Headline',
+            overview: 'Overview.',
+            key_updates: [],
+            decisions: [],
+            action_items: [],
+            source_message_ids: ['m1', 'm1'],
           }),
         ),
       ),
@@ -615,6 +640,7 @@ describe('buildSummaryFingerprint', () => {
   const base = {
     messages: [message({ id: 'm1', sourceText: 'Hello' })],
     tasks: [task({ id: 't1' })],
+    members: [member({ memberId: 'member-1', name: 'Test' })],
     language: 'en' as const,
     windowMinutes: 30,
   };

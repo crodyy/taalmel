@@ -12,6 +12,8 @@ const describeWithDatabase = testDatabaseUrl ? describe : describe.skip;
 
 const migrations = [
   '20261226000001_create_rooms.sql',
+  '20261227000001_create_messages.sql',
+  '20261227000002_create_tasks.sql',
   '20261228000001_create_room_summaries.sql',
 ].map((name) => readFileSync(new URL(`../../../supabase/migrations/${name}`, import.meta.url), 'utf8'));
 
@@ -111,7 +113,7 @@ describeWithDatabase('PostgreSQL room store integration', () => {
   });
 
   it('stores and reads room summaries including audio bytes', async () => {
-    const room = await store.createRoom({ code: 'SUMMARY1', name: 'Summary room' });
+    const room = await store.createRoom({ code: 'SUMRY1', name: 'Summary room' });
     const input = {
       roomId: room.id,
       language: 'hi' as const,

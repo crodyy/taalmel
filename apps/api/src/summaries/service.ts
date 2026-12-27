@@ -64,12 +64,16 @@ export function selectRelevantTasks(tasks: TaskView[]): TaskView[] {
 export function buildSummaryFingerprint(input: {
   messages: MessageView[];
   tasks: TaskView[];
+  members: Array<{ memberId: string; name: string }>;
   language: Language;
   windowMinutes: number;
 }): string {
   const payload = {
     language: input.language,
     windowMinutes: input.windowMinutes,
+    members: [...input.members]
+      .map((member) => ({ memberId: member.memberId, name: member.name }))
+      .sort((a, b) => a.memberId.localeCompare(b.memberId)),
     messages: input.messages.map((message) => ({
       id: message.id,
       senderId: message.senderId,

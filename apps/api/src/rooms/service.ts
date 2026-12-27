@@ -535,6 +535,7 @@ export class RoomService {
     const fingerprint = buildSummaryFingerprint({
       messages: selectedMessages,
       tasks: relevantTasks,
+      members,
       language: targetLanguage,
       windowMinutes,
     });

@@ -75,9 +75,17 @@ export function parseStructuredSummary(
     );
   }
 
-  const sourceMessageIds = [
-    ...new Set(result.data.source_message_ids.filter((id) => validMessageIds.has(id))),
-  ];
+  const sourceMessageIds = [...new Set(result.data.source_message_ids)];
+
+  for (const id of sourceMessageIds) {
+    if (!validMessageIds.has(id)) {
+      throw new AppError(
+        502,
+        'SUMMARY_INVALID_SOURCE_IDS',
+        `Summary referenced unknown source message id: ${id}`,
+      );
+    }
+  }
 
   return {
     headline: result.data.headline,
