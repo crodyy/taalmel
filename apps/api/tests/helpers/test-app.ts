@@ -13,10 +13,14 @@ import {
   type NewMessageInput,
   type NewRenditionInput,
   type NewStoredMemberInput,
+  type NewTaskInput,
   type RoomRecord,
   type RoomStore,
   type StoredMember,
   type StoredMessage,
+  type StoredTask,
+  type TaskPatch,
+  type TaskView,
 } from '../../src/rooms/types.js';
 import { generateRoomCode, generateSessionToken } from '../../src/rooms/session.js';
 
@@ -31,6 +35,11 @@ export class MemoryRoomStore implements RoomStore {
   private readonly renditions = new Map<
     string,
     { language: Language; text: string; audio: Buffer | null }[]
+  >();
+  private readonly tasks = new Map<string, StoredTask>();
+  private readonly taskResponses = new Map<
+    string,
+    Map<string, { accepted: boolean; done: boolean }>
   >();
 
   private memberKey(roomId: string, memberId: string): string {
@@ -281,6 +290,100 @@ export class MemoryRoomStore implements RoomStore {
       return null;
     }
     return { roomId: m.roomId, audio: r.audio };
+  }
+
+  async insertTask(input: NewTaskInput): Promise<StoredTask> {
+    await Promise.resolve();
+    const task: StoredTask = {
+      id: randomUUID(),
+      roomId: input.roomId,
+      sourceMessageId: input.sourceMessageId,
+      createdBy: input.createdBy,
+      action: input.action,
+      location: input.location,
+      headcount: input.headcount,
+      status: 'draft',
+      createdAt: new Date().toISOString(),
+    };
+    this.tasks.set(task.id, task);
+    return { ...task };
+  }
+
+  async findTask(taskId: string): Promise<StoredTask | null> {
+    await Promise.resolve();
+    const task = this.tasks.get(taskId);
+    return task === undefined ? null : { ...task };
+  }
+
+  async updateTask(taskId: string, patch: TaskPatch): Promise<StoredTask> {
+    await Promise.resolve();
+    const existing = this.tasks.get(taskId);
+    if (existing === undefined) {
+      throw new Error('Task not found');
+    }
+    const updated: StoredTask = {
+      ...existing,
+      ...(patch.action !== undefined ? { action: patch.action } : {}),
+      ...(patch.location !== undefined ? { location: patch.location } : {}),
+      ...(patch.headcount !== undefined ? { headcount: patch.headcount } : {}),
+      ...(patch.status !== undefined ? { status: patch.status } : {}),
+    };
+    this.tasks.set(taskId, updated);
+    return { ...updated };
+  }
+
+  async listTasks(roomId: string, viewerMemberId: string | null): Promise<TaskView[]> {
+    await Promise.resolve();
+    return [...this.tasks.values()]
+      .filter(
+        (t) =>
+          t.roomId === roomId &&
+          t.status !== 'cancelled' &&
+          (t.status !== 'draft' || t.createdBy === viewerMemberId),
+      )
+      .map((t) => ({
+        id: t.id,
+        sourceMessageId: t.sourceMessageId ?? '',
+        createdBy: t.createdBy,
+        action: t.action,
+        location: t.location,
+        headcount: t.headcount,
+        status: t.status,
+        responses: [...(this.taskResponses.get(t.id)?.entries() ?? [])].map(
+          ([memberId, r]) => ({ memberId, accepted: r.accepted, done: r.done }),
+        ),
+      }));
+  }
+
+  async respondToTask(
+    taskId: string,
+    memberId: string,
+    action: 'accept' | 'undo' | 'done',
+  ): Promise<StoredTask | null> {
+    await Promise.resolve();
+    const task = this.tasks.get(taskId);
+    if (task === undefined || task.status !== 'published') {
+      return task === undefined ? null : { ...task };
+    }
+    const responses = this.taskResponses.get(taskId) ?? new Map();
+    const existing = responses.get(memberId);
+    if (action === 'accept') {
+      if (existing?.accepted !== true) {
+        const count = [...responses.values()].filter((r) => r.accepted).length;
+        if (count >= task.headcount) {
+          return { ...task };
+        }
+      }
+      responses.set(memberId, { accepted: true, done: existing?.done ?? false });
+    } else if (action === 'undo') {
+      if (existing !== undefined) {
+        responses.set(memberId, { accepted: false, done: false });
+      }
+    } else if (existing?.accepted === true) {
+      responses.set(memberId, { accepted: true, done: !existing.done });
+    }
+    this.taskResponses.set(taskId, responses);
+    return { ...task };
   }
 
   async close(): Promise<void> {

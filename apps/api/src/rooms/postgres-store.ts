@@ -11,10 +11,14 @@ import {
   type NewRenditionInput,
   type NewStoredMemberInput,
   type Role,
+  type NewTaskInput,
   type RoomRecord,
   type RoomStore,
   type StoredMember,
   type StoredMessage,
+  type StoredTask,
+  type TaskPatch,
+  type TaskView,
 } from './types.js';
 
 interface RoomRow {
@@ -63,6 +67,35 @@ function mapRoom(row: RoomRow): RoomRecord {
     createdAt: toIso(row.created_at),
   };
 }
+
+interface TaskRow {
+  id: string;
+  room_id: string;
+  source_message_id: string | null;
+  created_by: string;
+  action: string;
+  location: string;
+  headcount: number;
+  status: string;
+  created_at: Date | string;
+}
+
+function mapTask(row: TaskRow): StoredTask {
+  return {
+    id: row.id,
+    roomId: row.room_id,
+    sourceMessageId: row.source_message_id,
+    createdBy: row.created_by,
+    action: row.action,
+    location: row.location,
+    headcount: row.headcount,
+    status: row.status,
+    createdAt: toIso(row.created_at),
+  };
+}
+
+const TASK_COLUMNS =
+  'id, room_id, source_message_id, created_by, action, location, headcount, status, created_at';
 
 interface MessageRow {
   id: string;
@@ -384,13 +417,20 @@ export class PostgresRoomStore implements RoomStore {
       duration_sec: number | null;
       created_at: Date | string;
       has_audio: boolean;
+      task_id: string | null;
     }
     const result = await this.pool.query<ListRow>(
-      `select id, sender_id, source_language, source_text, status, duration_sec, created_at,
-              (audio is not null) as has_audio
-       from messages
-       where room_id = $1
-       order by created_at asc, id asc`,
+      `select m.id, m.sender_id, m.source_language, m.source_text, m.status, m.duration_sec,
+              m.created_at, (m.audio is not null) as has_audio, t.id as task_id
+       from messages m
+       left join lateral (
+         select id from tasks
+         where source_message_id = m.id and status <> 'cancelled'
+         order by created_at desc
+         limit 1
+       ) t on true
+       where m.room_id = $1
+       order by m.created_at asc, m.id asc`,
       [roomId],
     );
     const renditions = await this.pool.query<{
@@ -421,6 +461,7 @@ export class PostgresRoomStore implements RoomStore {
       createdAt: new Date(row.created_at).getTime(),
       ...(row.duration_sec !== null ? { duration: row.duration_sec } : {}),
       hasAudio: row.has_audio,
+      ...(row.task_id !== null ? { taskId: row.task_id } : {}),
       renditions: byMessage.get(row.id) ?? [],
     }));
   }
@@ -465,6 +506,164 @@ export class PostgresRoomStore implements RoomStore {
       return null;
     }
     return { roomId: row.room_id, audio: row.audio };
+  }
+
+  async insertTask(input: NewTaskInput): Promise<StoredTask> {
+    const result = await this.pool.query<TaskRow>(
+      `insert into tasks (room_id, source_message_id, created_by, action, location, headcount)
+       values ($1, $2, $3, $4, $5, $6)
+       returning ${TASK_COLUMNS}`,
+      [
+        input.roomId,
+        input.sourceMessageId,
+        input.createdBy,
+        input.action,
+        input.location,
+        input.headcount,
+      ],
+    );
+    const row = result.rows[0];
+    if (row === undefined) {
+      throw new Error('Task insert returned no row');
+    }
+    return mapTask(row);
+  }
+
+  async findTask(taskId: string): Promise<StoredTask | null> {
+    const result = await this.pool.query<TaskRow>(
+      `select ${TASK_COLUMNS} from tasks where id = $1`,
+      [taskId],
+    );
+    const row = result.rows[0];
+    return row === undefined ? null : mapTask(row);
+  }
+
+  async updateTask(taskId: string, patch: TaskPatch): Promise<StoredTask> {
+    const assignments: string[] = ['updated_at = now()'];
+    const values: unknown[] = [taskId];
+    const fields: [keyof TaskPatch, string][] = [
+      ['action', 'action'],
+      ['location', 'location'],
+      ['headcount', 'headcount'],
+      ['status', 'status'],
+    ];
+    for (const [key, column] of fields) {
+      if (patch[key] !== undefined) {
+        values.push(patch[key]);
+        assignments.push(`${column} = $${String(values.length)}`);
+      }
+    }
+    const result = await this.pool.query<TaskRow>(
+      `update tasks set ${assignments.join(', ')} where id = $1 returning ${TASK_COLUMNS}`,
+      values,
+    );
+    const row = result.rows[0];
+    if (row === undefined) {
+      throw new Error('Task update matched no row');
+    }
+    return mapTask(row);
+  }
+
+  async listTasks(roomId: string, viewerMemberId: string | null): Promise<TaskView[]> {
+    const result = await this.pool.query<TaskRow>(
+      `select ${TASK_COLUMNS} from tasks
+       where room_id = $1 and status <> 'cancelled'
+       order by created_at asc, id asc`,
+      [roomId],
+    );
+    const visible = result.rows.filter(
+      (row) => row.status !== 'draft' || row.created_by === viewerMemberId,
+    );
+    if (visible.length === 0) {
+      return [];
+    }
+    const responses = await this.pool.query<{
+      task_id: string;
+      member_id: string;
+      accepted: boolean;
+      done: boolean;
+    }>(
+      `select task_id, member_id, accepted, done from task_responses
+       where task_id = any($1::uuid[])`,
+      [visible.map((r) => r.id)],
+    );
+    const byTask = new Map<string, TaskView['responses']>();
+    for (const r of responses.rows) {
+      const list = byTask.get(r.task_id) ?? [];
+      list.push({ memberId: r.member_id, accepted: r.accepted, done: r.done });
+      byTask.set(r.task_id, list);
+    }
+    return visible.map(
+      (row): TaskView => ({
+        id: row.id,
+        sourceMessageId: row.source_message_id ?? '',
+        createdBy: row.created_by,
+        action: row.action,
+        location: row.location,
+        headcount: row.headcount,
+        status: row.status,
+        responses: byTask.get(row.id) ?? [],
+      }),
+    );
+  }
+
+  async respondToTask(
+    taskId: string,
+    memberId: string,
+    action: 'accept' | 'undo' | 'done',
+  ): Promise<StoredTask | null> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('begin');
+      const found = await client.query<TaskRow & { headcount: number }>(
+        `select ${TASK_COLUMNS} from tasks where id = $1 for update`,
+        [taskId],
+      );
+      const row = found.rows[0];
+      if (row === undefined || row.status !== 'published') {
+        await client.query('rollback');
+        return row === undefined ? null : mapTask(row);
+      }
+      if (action === 'accept') {
+        const existing = await client.query<{ accepted: boolean }>(
+          'select accepted from task_responses where task_id = $1 and member_id = $2',
+          [taskId, memberId],
+        );
+        if (existing.rows[0]?.accepted !== true) {
+          const counted = await client.query<{ count: number }>(
+            'select count(*)::int as count from task_responses where task_id = $1 and accepted = true',
+            [taskId],
+          );
+          if ((counted.rows[0]?.count ?? 0) >= row.headcount) {
+            await client.query('rollback');
+            return mapTask(row);
+          }
+        }
+        await client.query(
+          `insert into task_responses (task_id, member_id, accepted, done)
+           values ($1, $2, true, false)
+           on conflict (task_id, member_id) do update set accepted = true`,
+          [taskId, memberId],
+        );
+      } else if (action === 'undo') {
+        await client.query(
+          'update task_responses set accepted = false, done = false where task_id = $1 and member_id = $2',
+          [taskId, memberId],
+        );
+      } else {
+        await client.query(
+          'update task_responses set done = not done where task_id = $1 and member_id = $2 and accepted = true',
+          [taskId, memberId],
+        );
+      }
+      await client.query('commit');
+      return mapTask(row);
+    } catch (error) {
+      await client.query('rollback');
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async close(): Promise<void> {

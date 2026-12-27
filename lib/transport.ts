@@ -3,13 +3,16 @@ import {
   ApiError,
   apiBaseUrl,
   createRoom as createRoomApi,
+  createTask as createTaskApi,
   fetchAudioBlob,
   fetchRoom,
   joinRoom as joinRoomApi,
   leaveRoom as leaveRoomApi,
   previewRoom,
+  respondTask as respondTaskApi,
   sendRoomMessage,
   updateMember as updateMemberApi,
+  updateTask as updateTaskApi,
   type RoomPreview,
 } from './api';
 import { clearSession, loadSession, saveSession, uid } from './profile';
@@ -39,10 +42,15 @@ export interface Transport {
     code: string,
     sender: Member,
     input: { text?: string; audio?: Blob; duration?: number },
-  ): Promise<void>;
+  ): Promise<RoomState>;
   fetchAudioUrl(code: string, messageId: string, kind: 'original' | Language): Promise<string>;
-  updateTask(code: string, task: Task): void;
-  respond(code: string, taskId: string, memberId: string, action: 'accept' | 'undo' | 'done'): void;
+  updateTask(code: string, task: Task): Promise<RoomState>;
+  respond(
+    code: string,
+    taskId: string,
+    memberId: string,
+    action: 'accept' | 'undo' | 'done',
+  ): Promise<RoomState>;
 }
 
 interface MemberChangePayload {
@@ -226,7 +234,7 @@ class RealTransport implements Transport {
     code: string,
     sender: Member,
     input: { text?: string; audio?: Blob; duration?: number },
-  ): Promise<void> {
+  ): Promise<RoomState> {
     const normalized = normalizeCode(code);
     const session = loadSession(normalized);
     if (!session) {
@@ -237,7 +245,7 @@ class RealTransport implements Transport {
       );
     }
     void sender;
-    await sendRoomMessage(normalized, session.token, {
+    return sendRoomMessage(normalized, session.token, {
       clientId: uid(),
       ...(input.text !== undefined ? { text: input.text } : {}),
       ...(input.audio !== undefined ? { audio: input.audio } : {}),
@@ -263,15 +271,60 @@ class RealTransport implements Transport {
     return URL.createObjectURL(blob);
   }
 
-  // Tasks arrive in a later milestone; this keeps the interface stable.
-  updateTask(_code: string, _task: Task): void {}
+  async updateTask(code: string, task: Task): Promise<RoomState> {
+    const normalized = normalizeCode(code);
+    const session = loadSession(normalized);
+    if (!session) {
+      throw new ApiError(
+        401,
+        'UNAUTHENTICATED',
+        'Your session for this channel is missing. Please join again.',
+      );
+    }
+    try {
+      const result = await updateTaskApi(normalized, session.token, task.id, {
+        action: task.action,
+        location: task.location,
+        headcount: task.headcount,
+        status: task.status,
+      });
+      return result.state;
+    } catch (err) {
+      // Local-only task (manual "+ Create request"): create it server-side as a draft.
+      if (err instanceof ApiError && err.status === 404) {
+        const created = await createTaskApi(normalized, session.token, {
+          ...(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(task.sourceMessageId)
+            ? { sourceMessageId: task.sourceMessageId }
+            : {}),
+          action: task.action || 'Volunteers needed',
+          location: task.location,
+          headcount: task.headcount,
+        });
+        return created.state;
+      }
+      throw err;
+    }
+  }
 
-  respond(
-    _code: string,
-    _taskId: string,
-    _memberId: string,
-    _action: 'accept' | 'undo' | 'done',
-  ): void {}
+  async respond(
+    code: string,
+    taskId: string,
+    memberId: string,
+    action: 'accept' | 'undo' | 'done',
+  ): Promise<RoomState> {
+    const normalized = normalizeCode(code);
+    const session = loadSession(normalized);
+    if (!session) {
+      throw new ApiError(
+        401,
+        'UNAUTHENTICATED',
+        'Your session for this channel is missing. Please join again.',
+      );
+    }
+    void memberId; // server acts on the authenticated member
+    const result = await respondTaskApi(normalized, session.token, taskId, action);
+    return result.state;
+  }
 }
 
 export const transport: Transport = new RealTransport();

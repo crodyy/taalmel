@@ -30,7 +30,47 @@ export interface RoomState {
   name: string;
   members: Member[];
   messages: MessageView[];
-  tasks: unknown[];
+  tasks: TaskView[];
+}
+
+/** Frontend wire shape for a task (see lib/types.ts Task). */
+export interface TaskView {
+  id: string;
+  sourceMessageId: string;
+  createdBy: string;
+  action: string;
+  location: string;
+  headcount: number;
+  status: string;
+  responses: { memberId: string; accepted: boolean; done: boolean }[];
+}
+
+export interface StoredTask {
+  id: string;
+  roomId: string;
+  sourceMessageId: string | null;
+  createdBy: string;
+  action: string;
+  location: string;
+  headcount: number;
+  status: string;
+  createdAt: string;
+}
+
+export interface NewTaskInput {
+  roomId: string;
+  sourceMessageId: string | null;
+  createdBy: string;
+  action: string;
+  location: string;
+  headcount: number;
+}
+
+export interface TaskPatch {
+  action?: string | undefined;
+  location?: string | undefined;
+  headcount?: number | undefined;
+  status?: string | undefined;
 }
 
 /** Frontend wire shape for one message (see lib/types.ts Message). */
@@ -43,6 +83,7 @@ export interface MessageView {
   createdAt: number;
   duration?: number;
   hasAudio: boolean;
+  taskId?: string;
   renditions: { language: Language; text: string; audioReady: boolean }[];
 }
 
@@ -152,6 +193,15 @@ export interface RoomStore {
     messageId: string,
     language: Language,
   ): Promise<{ roomId: string; audio: Buffer } | null>;
+  insertTask(input: NewTaskInput): Promise<StoredTask>;
+  findTask(taskId: string): Promise<StoredTask | null>;
+  updateTask(taskId: string, patch: TaskPatch): Promise<StoredTask>;
+  listTasks(roomId: string, viewerMemberId: string | null): Promise<TaskView[]>;
+  respondToTask(
+    taskId: string,
+    memberId: string,
+    action: 'accept' | 'undo' | 'done',
+  ): Promise<StoredTask | null>;
   close(): Promise<void>;
 }
 

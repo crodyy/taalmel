@@ -3,6 +3,7 @@ import type { SarvamClientPort } from '../sarvam/client.js';
 import { transcribeAudio } from '../sarvam/services/transcription.js';
 import { translateText } from '../sarvam/services/translation.js';
 import { synthesizeSpeech } from '../sarvam/services/synthesis.js';
+import { extractTaskDraft } from '../sarvam/services/task-extraction.js';
 import { sarvamNotConfigured } from '../sarvam/errors.js';
 import {
   generateRoomCode,
@@ -23,6 +24,8 @@ import {
   type MemberProfilePatch,
   type RoomPreview,
   type RoomRecord,
+  type TaskPatch,
+  type TaskView,
   type RoomState,
   type RoomStore,
   type StoredMember,
@@ -144,9 +147,9 @@ export class RoomService {
 
   async getRoomState(code: string, token: string | null): Promise<RoomState> {
     const room = await this.requireRoom(code);
-    await this.requireSession(room, token);
+    const member = await this.requireSession(room, token);
 
-    return this.buildState(room);
+    return this.buildState(room, member.memberId);
   }
 
   async joinRoom(
@@ -324,7 +327,7 @@ export class RoomService {
     return {
       room,
       member,
-      state: await this.buildState(room),
+      state: await this.buildState(room, session.memberId),
     };
   }
 
@@ -380,13 +383,18 @@ export class RoomService {
     code: string,
     token: string | null,
     input: SendMessageInput,
-  ): Promise<{ roomCode: string; state: RoomState; duplicate: boolean }> {
+  ): Promise<{ roomCode: string; state: RoomState; broadcastState: RoomState; duplicate: boolean }> {
     const room = await this.requireRoom(code);
     const member = await this.requireSession(room, token);
 
     const existing = await this.store.findMessageByClientId(room.id, input.clientId);
     if (existing !== null) {
-      return { roomCode: room.code, state: await this.buildState(room), duplicate: true };
+      return {
+        roomCode: room.code,
+        state: await this.buildState(room, member.memberId),
+        broadcastState: await this.buildState(room, null),
+        duplicate: true,
+      };
     }
 
     let sourceText = input.text?.trim() ?? '';
@@ -456,7 +464,34 @@ export class RoomService {
       await this.store.insertRendition({ messageId: stored.id, language, text, audio });
     }
 
-    return { roomCode: room.code, state: await this.buildState(room), duplicate: false };
+    // Best-effort task draft extraction; the UI also offers manual creation.
+    if (this.sarvamClient !== null && sourceText.length > 0) {
+      try {
+        const draft = await extractTaskDraft(this.sarvamClient, {
+          transcript: sourceText,
+          sourceLanguageCode: sourceLanguage,
+        });
+        if (draft.isActionable) {
+          await this.store.insertTask({
+            roomId: room.id,
+            sourceMessageId: stored.id,
+            createdBy: member.memberId,
+            action: draft.action ?? '',
+            location: draft.location ?? '',
+            headcount: Math.min(50, Math.max(1, draft.headcount ?? 1)),
+          });
+        }
+      } catch {
+        // manual "+ Create request" remains available in the UI
+      }
+    }
+
+    return {
+      roomCode: room.code,
+      state: await this.buildState(room, member.memberId),
+      broadcastState: await this.buildState(room, null),
+      duplicate: false,
+    };
   }
 
   async getMessageAudio(
@@ -488,10 +523,106 @@ export class RoomService {
     return found.audio;
   }
 
-  private async buildState(room: RoomRecord): Promise<RoomState> {
-    const [members, messages] = await Promise.all([
+  private async taskResult(
+    room: RoomRecord,
+    viewerId: string,
+    taskId: string,
+  ): Promise<{ task: TaskView | null; state: RoomState; broadcastState: RoomState }> {
+    const state = await this.buildState(room, viewerId);
+    return {
+      task: state.tasks.find((t) => t.id === taskId) ?? null,
+      state,
+      broadcastState: await this.buildState(room, null),
+    };
+  }
+
+  async createTask(
+    code: string,
+    token: string | null,
+    input: {
+      sourceMessageId?: string | undefined;
+      action: string;
+      location?: string | undefined;
+      headcount?: number | undefined;
+    },
+  ): Promise<{ task: TaskView | null; state: RoomState; broadcastState: RoomState }> {
+    const room = await this.requireRoom(code);
+    const member = await this.requireSession(room, token);
+    if (input.sourceMessageId !== undefined) {
+      const messages = await this.store.listMessages(room.id);
+      if (!messages.some((m) => m.id === input.sourceMessageId)) {
+        throw new AppError(400, 'SOURCE_MESSAGE_NOT_FOUND', 'Source message does not belong to this room');
+      }
+    }
+    const task = await this.store.insertTask({
+      roomId: room.id,
+      sourceMessageId: input.sourceMessageId ?? null,
+      createdBy: member.memberId,
+      action: input.action,
+      location: input.location ?? '',
+      headcount: input.headcount ?? 1,
+    });
+    return this.taskResult(room, member.memberId, task.id);
+  }
+
+  async updateTask(
+    code: string,
+    token: string | null,
+    taskId: string,
+    patch: TaskPatch,
+  ): Promise<{ task: TaskView | null; state: RoomState; broadcastState: RoomState }> {
+    const room = await this.requireRoom(code);
+    const member = await this.requireSession(room, token);
+    const task = await this.store.findTask(taskId);
+    if (task === null || task.roomId !== room.id) {
+      throw new AppError(404, 'TASK_NOT_FOUND', 'Task not found');
+    }
+    if (task.createdBy !== member.memberId) {
+      throw new AppError(403, 'FORBIDDEN', 'Only the request creator can edit this task');
+    }
+    if (task.status === 'closed' || task.status === 'cancelled') {
+      throw new AppError(409, 'TASK_FINISHED', 'This task is finished');
+    }
+    if (patch.status !== undefined) {
+      const allowed: Record<string, string[]> = {
+        draft: ['published', 'cancelled'],
+        published: ['closed', 'cancelled'],
+      };
+      if (!(allowed[task.status] ?? []).includes(patch.status)) {
+        throw new AppError(409, 'INVALID_TASK_TRANSITION', `Cannot move a ${task.status} task to ${patch.status}`);
+      }
+    }
+    await this.store.updateTask(taskId, patch);
+    return this.taskResult(room, member.memberId, taskId);
+  }
+
+  async respondToTask(
+    code: string,
+    token: string | null,
+    taskId: string,
+    action: 'accept' | 'undo' | 'done',
+  ): Promise<{ task: TaskView | null; state: RoomState; broadcastState: RoomState }> {
+    const room = await this.requireRoom(code);
+    const member = await this.requireSession(room, token);
+    const existing = await this.store.findTask(taskId);
+    if (existing === null || existing.roomId !== room.id) {
+      throw new AppError(404, 'TASK_NOT_FOUND', 'Task not found');
+    }
+    const updated = await this.store.respondToTask(taskId, member.memberId, action);
+    if (updated === null || updated.status !== 'published') {
+      throw new AppError(409, 'TASK_NOT_OPEN', 'This task is not open for responses');
+    }
+    return this.taskResult(room, member.memberId, taskId);
+  }
+
+  private async buildState(
+    room: RoomRecord,
+    viewerMemberId: string | null = null,
+  ): Promise<RoomState> {
+    const [members, messages, tasks] = await Promise.all([
       this.store.listActiveMembers(room.id),
       this.store.listMessages(room.id),
+      this.store.listTasks(room.id, viewerMemberId),
     ]);
 
     return {
@@ -499,7 +630,7 @@ export class RoomService {
       name: room.name,
       members: members.map(toMember),
       messages,
-      tasks: [],
+      tasks,
     };
   }
 }

@@ -166,16 +166,19 @@ function RoomInner() {
   };
 
   const createTaskFrom = (message: Message) => {
-    transport.updateTask(code, {
-      id: uid(),
-      sourceMessageId: message.id,
-      createdBy: me.id,
-      action: 'Volunteers needed',
-      location: /gate/i.test(message.sourceText) ? 'Main gate' : '',
-      headcount: 2,
-      status: 'draft',
-      responses: [],
-    });
+    void transport
+      .updateTask(code, {
+        id: uid(),
+        sourceMessageId: message.id,
+        createdBy: me.id,
+        action: 'Volunteers needed',
+        location: /gate/i.test(message.sourceText) ? 'Main gate' : '',
+        headcount: 2,
+        status: 'draft',
+        responses: [],
+      })
+      .then(setRoom)
+      .catch((err) => setError(apiErrorMessage(err)));
   };
 
   const runCatchup = () => {
@@ -198,8 +201,18 @@ function RoomInner() {
       task={activeTask}
       members={room.members}
       me={me}
-      onUpdate={(t) => transport.updateTask(code, t)}
-      onRespond={(action) => transport.respond(code, activeTask.id, me.id, action)}
+      onUpdate={(t) => {
+        void transport
+          .updateTask(code, t)
+          .then(setRoom)
+          .catch((err) => setError(apiErrorMessage(err)));
+      }}
+      onRespond={(action) => {
+        void transport
+          .respond(code, activeTask.id, me.id, action)
+          .then(setRoom)
+          .catch((err) => setError(apiErrorMessage(err)));
+      }}
     />
   ) : null;
 
@@ -344,11 +357,13 @@ function RoomInner() {
           onSendText={(text) => {
             void transport
               .sendMessage(code, me, { text })
+              .then(setRoom)
               .catch((err) => setError(apiErrorMessage(err)));
           }}
           onSendVoice={(audio, duration) => {
             void transport
               .sendMessage(code, me, { audio, duration })
+              .then(setRoom)
               .catch((err) => setError(apiErrorMessage(err)));
           }}
         />

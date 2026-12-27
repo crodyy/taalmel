@@ -1,9 +1,10 @@
 # Taalmel — Frontend handoff for the backend engineer
 
 Last updated: 26 Dec 2026.
-Status: **Rooms/members realtime (Milestone 3) and the messaging pipeline (Milestone 4
-slice A: voice/text → STT → per-language translate+TTS → persist → broadcast) are wired
-and live-verified against Supabase + Sarvam. Tasks are the next milestone.**
+Status: **Rooms/members realtime (Milestone 3), messaging pipeline (Milestone 4 slice A:
+voice/text → STT → per-language translate+TTS → persist → broadcast) and tasks (slice B:
+auto-draft extraction → private draft → publish → atomic accept) are wired and
+live-verified against Supabase + Sarvam.**
 Read with `plan.md` (product plan) and `README.md` (Milestone 3 backend/API contract).
 This file describes the frontend routes, types, transport, authentication storage and
 socket contracts. UI polish is still in progress (visual styling will keep changing);

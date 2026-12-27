@@ -70,6 +70,36 @@ export const renditionParamsSchema = z.object({
   language: languageSchema,
 });
 
+export const createTaskBodySchema = z
+  .object({
+    sourceMessageId: z.string().uuid().optional(),
+    action: z.string().trim().min(1).max(120),
+    location: z.string().trim().max(120).optional(),
+    headcount: z.coerce.number().int().min(1).max(50).optional(),
+  })
+  .strict();
+
+export const updateTaskBodySchema = z
+  .object({
+    action: z.string().trim().min(1).max(120).optional(),
+    location: z.string().trim().max(120).optional(),
+    headcount: z.coerce.number().int().min(1).max(50).optional(),
+    status: z.enum(['published', 'closed', 'cancelled']),
+  })
+  .strict()
+  .refine((body) => Object.values(body).some((v) => v !== undefined), {
+    message: 'at least one field is required',
+  });
+
+export const respondBodySchema = z
+  .object({ action: z.enum(['accept', 'undo', 'done']) })
+  .strict();
+
+export const taskParamsSchema = z.object({
+  code: roomCodeSchema,
+  taskId: z.string().uuid(),
+});
+
 export const socketJoinPayloadSchema = z
   .object({
     code: roomCodeSchema,

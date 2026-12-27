@@ -1,4 +1,4 @@
-import type { Language, Member, Role, RoomState } from './types';
+import type { Language, Member, Role, RoomState, Task } from './types';
 
 const DEFAULT_API_URL = 'http://localhost:4000';
 
@@ -177,7 +177,7 @@ export async function sendRoomMessage(
   code: string,
   token: string,
   input: { clientId: string; text?: string; audio?: Blob; durationSeconds?: number },
-): Promise<void> {
+): Promise<RoomState> {
   const form = new FormData();
   form.set('clientId', input.clientId);
   if (input.text !== undefined) form.set('text', input.text);
@@ -195,7 +195,51 @@ export async function sendRoomMessage(
   } catch {
     throw new ApiError(0, 'NETWORK_ERROR', 'Unable to reach the server. Check your connection and try again.');
   }
-  await sendAndParseError(response);
+  if (!response.ok) {
+    await sendAndParseError(response);
+  }
+  return ((await response.json()) as { state: RoomState }).state;
+}
+
+export interface TaskResult {
+  task: Task | null;
+  state: RoomState;
+}
+
+export function createTask(
+  code: string,
+  token: string,
+  input: { sourceMessageId?: string; action: string; location?: string; headcount?: number },
+): Promise<TaskResult> {
+  return request<TaskResult>(`/api/v1/rooms/${encodeURIComponent(code)}/tasks`, {
+    method: 'POST',
+    token,
+    body: input,
+  });
+}
+
+export function updateTask(
+  code: string,
+  token: string,
+  taskId: string,
+  patch: { action?: string; location?: string; headcount?: number; status?: string },
+): Promise<TaskResult> {
+  return request<TaskResult>(
+    `/api/v1/rooms/${encodeURIComponent(code)}/tasks/${encodeURIComponent(taskId)}`,
+    { method: 'PATCH', token, body: patch },
+  );
+}
+
+export function respondTask(
+  code: string,
+  token: string,
+  taskId: string,
+  action: 'accept' | 'undo' | 'done',
+): Promise<TaskResult> {
+  return request<TaskResult>(
+    `/api/v1/rooms/${encodeURIComponent(code)}/tasks/${encodeURIComponent(taskId)}/respond`,
+    { method: 'POST', token, body: { action } },
+  );
 }
 
 export async function fetchAudioBlob(

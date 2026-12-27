@@ -3,14 +3,18 @@ import type { RealtimePublisher } from '../realtime/socket.js';
 import { AppError } from '../errors/app-error.js';
 import {
   createRoomBodySchema,
+  createTaskBodySchema,
   joinRoomBodySchema,
   memberParamsSchema,
   messageParamsSchema,
   parseInput,
   renditionParamsSchema,
+  respondBodySchema,
   roomParamsSchema,
   sendMessageFieldsSchema,
+  taskParamsSchema,
   updateMemberBodySchema,
+  updateTaskBodySchema,
 } from '../rooms/schemas.js';
 import type { RoomService } from '../rooms/service.js';
 import { extractBearerToken } from '../rooms/session.js';
@@ -119,9 +123,9 @@ export const roomRoutes: FastifyPluginCallback<RoomRoutesOptions> = (app, option
       ...(audio !== undefined ? { audio } : {}),
       ...(body.durationSeconds !== undefined ? { durationSeconds: body.durationSeconds } : {}),
     });
-    publisher.publishState(result.roomCode, result.state);
+    publisher.publishState(result.roomCode, result.broadcastState);
     reply.status(result.duplicate ? 200 : 201);
-    return { duplicate: result.duplicate };
+    return { duplicate: result.duplicate, state: result.state };
   });
 
   app.get('/rooms/:code/messages/:messageId/audio', async (request, reply) => {
@@ -140,6 +144,34 @@ export const roomRoutes: FastifyPluginCallback<RoomRoutesOptions> = (app, option
       return reply.type('audio/wav').send(audio);
     },
   );
+
+  app.post('/rooms/:code/tasks', async (request, reply) => {
+    const { code } = parseInput(roomParamsSchema, request.params);
+    const token = extractBearerToken(request.headers.authorization);
+    const body = parseInput(createTaskBodySchema, request.body);
+    const result = await roomService.createTask(code, token, body);
+    publisher.publishState(result.broadcastState.code, result.broadcastState);
+    reply.status(201);
+    return { task: result.task, state: result.state };
+  });
+
+  app.patch('/rooms/:code/tasks/:taskId', async (request) => {
+    const { code, taskId } = parseInput(taskParamsSchema, request.params);
+    const token = extractBearerToken(request.headers.authorization);
+    const body = parseInput(updateTaskBodySchema, request.body);
+    const result = await roomService.updateTask(code, token, taskId, body);
+    publisher.publishState(result.broadcastState.code, result.broadcastState);
+    return { task: result.task, state: result.state };
+  });
+
+  app.post('/rooms/:code/tasks/:taskId/respond', async (request) => {
+    const { code, taskId } = parseInput(taskParamsSchema, request.params);
+    const token = extractBearerToken(request.headers.authorization);
+    const body = parseInput(respondBodySchema, request.body);
+    const result = await roomService.respondToTask(code, token, taskId, body.action);
+    publisher.publishState(result.broadcastState.code, result.broadcastState);
+    return { task: result.task, state: result.state };
+  });
 
   done();
 };
