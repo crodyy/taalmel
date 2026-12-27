@@ -242,6 +242,13 @@ export function respondTask(
   );
 }
 
+export function summarizeRoom(code: string, token: string): Promise<{ summary: string }> {
+  return request<{ summary: string }>(`/api/v1/rooms/${encodeURIComponent(code)}/summary`, {
+    method: 'POST',
+    token,
+  });
+}
+
 export async function fetchAudioBlob(
   code: string,
   messageId: string,

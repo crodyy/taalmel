@@ -11,6 +11,7 @@ import {
   previewRoom,
   respondTask as respondTaskApi,
   sendRoomMessage,
+  summarizeRoom,
   updateMember as updateMemberApi,
   updateTask as updateTaskApi,
   type RoomPreview,
@@ -44,6 +45,7 @@ export interface Transport {
     input: { text?: string; audio?: Blob; duration?: number },
   ): Promise<RoomState>;
   fetchAudioUrl(code: string, messageId: string, kind: 'original' | Language): Promise<string>;
+  summarize(code: string): Promise<string>;
   updateTask(code: string, task: Task): Promise<RoomState>;
   respond(
     code: string,
@@ -269,6 +271,20 @@ class RealTransport implements Transport {
     }
     const blob = await fetchAudioBlob(normalized, messageId, kind, session.token);
     return URL.createObjectURL(blob);
+  }
+
+  async summarize(code: string): Promise<string> {
+    const normalized = normalizeCode(code);
+    const session = loadSession(normalized);
+    if (!session) {
+      throw new ApiError(
+        401,
+        'UNAUTHENTICATED',
+        'Your session for this channel is missing. Please join again.',
+      );
+    }
+    const result = await summarizeRoom(normalized, session.token);
+    return result.summary;
   }
 
   async updateTask(code: string, task: Task): Promise<RoomState> {

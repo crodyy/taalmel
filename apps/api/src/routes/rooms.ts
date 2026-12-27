@@ -173,5 +173,11 @@ export const roomRoutes: FastifyPluginCallback<RoomRoutesOptions> = (app, option
     return { task: result.task, state: result.state };
   });
 
+  app.post('/rooms/:code/summary', async (request) => {
+    const { code } = parseInput(roomParamsSchema, request.params);
+    const token = extractBearerToken(request.headers.authorization);
+    return roomService.summarize(code, token);
+  });
+
   done();
 };

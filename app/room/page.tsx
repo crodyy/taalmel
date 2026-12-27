@@ -181,16 +181,15 @@ function RoomInner() {
       .catch((err) => setError(apiErrorMessage(err)));
   };
 
-  const runCatchup = () => {
-    if (room.messages.length === 0) {
-      setCatchup('No messages yet to summarise.');
-      return;
+  const runCatchup = async () => {
+    setCatchup('Summarising…');
+    setError('');
+    try {
+      setCatchup(await transport.summarize(code));
+    } catch (err) {
+      setCatchup('');
+      setError(apiErrorMessage(err));
     }
-    const last = room.messages.slice(-3);
-    setCatchup(
-      `Last ${last.length} message${last.length === 1 ? '' : 's'}: ` +
-        last.map((m) => m.sourceText || '(voice message)').join(' · '),
-    );
   };
 
   const recent = loadRecentRooms();
@@ -315,7 +314,7 @@ function RoomInner() {
           />
         </div>
 
-        <button type="button" className="catchup" onClick={runCatchup}>
+        <button type="button" className="catchup" onClick={() => void runCatchup()}>
           Catch me up on the last 30 minutes
         </button>
         {catchup && (

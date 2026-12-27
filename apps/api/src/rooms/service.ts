@@ -523,6 +523,27 @@ export class RoomService {
     return found.audio;
   }
 
+  async summarize(code: string, token: string | null): Promise<{ summary: string }> {
+    const room = await this.requireRoom(code);
+    await this.requireSession(room, token);
+    const [messages, members] = await Promise.all([
+      this.store.listMessages(room.id),
+      this.store.listActiveMembers(room.id),
+    ]);
+    const recent = messages.filter((m) => m.sourceText.trim().length > 0).slice(-20);
+    if (recent.length === 0) {
+      return { summary: 'No messages yet in this channel.' };
+    }
+    const nameById = new Map(members.map((m) => [m.memberId, m.name]));
+    // Deterministic digest (no LLM): Sarvam chat echoes transcripts for free-form
+    // summarization (verified live), while extraction-style tasks work fine.
+    // Upgrade path: a dedicated summarization model/prompt when one proves reliable.
+    const lines = recent.map(
+      (m) => `• ${nameById.get(m.senderId) ?? m.senderId} (${m.sourceLanguage}): ${m.sourceText}`,
+    );
+    return { summary: `Last ${recent.length} messages:\n${lines.join('\n')}` };
+  }
+
   private async taskResult(
     room: RoomRecord,
     viewerId: string,
