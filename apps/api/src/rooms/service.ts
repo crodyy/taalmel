@@ -5,6 +5,15 @@ import { translateText } from '../sarvam/services/translation.js';
 import { synthesizeSpeech } from '../sarvam/services/synthesis.js';
 import { extractTaskDraft } from '../sarvam/services/task-extraction.js';
 import { sarvamNotConfigured } from '../sarvam/errors.js';
+import { ttsSpeakerFor } from '../sarvam/speakers.js';
+import {
+  SUMMARY_WINDOW_MINUTES,
+  buildSummaryFingerprint,
+  generateSummaryText,
+  selectRecentMessages,
+  selectRelevantTasks,
+} from '../summaries/service.js';
+import type { RoomSummaryResponse } from '../summaries/types.js';
 import {
   generateRoomCode,
   generateSessionToken,
@@ -29,28 +38,10 @@ import {
   type RoomState,
   type RoomStore,
   type StoredMember,
+  type StoredSummary,
 } from './types.js';
 
 const MAX_ROOM_CODE_ATTEMPTS = 8;
-
-// Bulbul v4-flash requires a language-specific speaker ID from its catalog
-// (verified against the live API error listing all valid speakers).
-// SARVAM_TTS_SPEAKER overrides every language when set. TTS failures degrade
-// to text-only renditions, so a wrong speaker never blocks messaging.
-const TTS_SPEAKERS: Record<Language, string> = {
-  hi: 'aayan_hi_conversational',
-  bn: 'roopa_bn_conversational',
-  ta: 'gokul_ta_narration',
-  te: 'kavitha_te_conversation',
-  mr: 'ishita_mr_conversational',
-  gu: 'pooja_gu_conversational',
-  kn: 'chaitra_kn_conversation',
-  ml: 'anagha_ml_companion',
-  pa: 'anand_pa_conversation',
-  or: 'debasish_or_narration',
-  en: 'amelia_en_conversational',
-};
-const TTS_SPEAKER_OVERRIDE = process.env.SARVAM_TTS_SPEAKER?.trim() || undefined;
 
 function toFrontendLanguage(code: string | null, fallback: Language): Language {
   if (code === null) {
@@ -66,6 +57,7 @@ export interface RoomServiceOptions {
   generateCode?: () => string;
   generateToken?: () => string;
   sarvamClient?: SarvamClientPort | null;
+  now?: () => number;
 }
 
 export interface SendMessageInput {
@@ -107,12 +99,14 @@ export class RoomService {
   private readonly generateCode: () => string;
   private readonly generateToken: () => string;
   private readonly sarvamClient: SarvamClientPort | null;
+  private readonly now: () => number;
 
   constructor(options: RoomServiceOptions) {
     this.store = options.store;
     this.generateCode = options.generateCode ?? generateRoomCode;
     this.generateToken = options.generateToken ?? generateSessionToken;
     this.sarvamClient = options.sarvamClient ?? null;
+    this.now = options.now ?? Date.now;
   }
 
   async close(): Promise<void> {
@@ -453,7 +447,7 @@ export class RoomService {
             await synthesizeSpeech(this.sarvamClient, {
               text,
               languageCode: language,
-              speaker: TTS_SPEAKER_OVERRIDE ?? TTS_SPEAKERS[language],
+              speaker: ttsSpeakerFor(language),
             })
           ).audio;
         } catch {
@@ -523,25 +517,112 @@ export class RoomService {
     return found.audio;
   }
 
-  async summarize(code: string, token: string | null): Promise<{ summary: string }> {
+  async summarize(code: string, token: string | null): Promise<RoomSummaryResponse> {
     const room = await this.requireRoom(code);
-    await this.requireSession(room, token);
-    const [messages, members] = await Promise.all([
+    const member = await this.requireSession(room, token);
+    const windowMinutes = SUMMARY_WINDOW_MINUTES;
+    const targetLanguage = member.language;
+    const nowMs = this.now();
+
+    const [messages, tasks, members] = await Promise.all([
       this.store.listMessages(room.id),
+      this.store.listTasks(room.id, member.memberId),
       this.store.listActiveMembers(room.id),
     ]);
-    const recent = messages.filter((m) => m.sourceText.trim().length > 0).slice(-20);
-    if (recent.length === 0) {
-      return { summary: 'No messages yet in this channel.' };
+
+    const selectedMessages = selectRecentMessages(messages, nowMs, windowMinutes);
+    const relevantTasks = selectRelevantTasks(tasks);
+    const fingerprint = buildSummaryFingerprint({
+      messages: selectedMessages,
+      tasks: relevantTasks,
+      members,
+      language: targetLanguage,
+      windowMinutes,
+    });
+
+    const cached = await this.store.findSummary(room.id, targetLanguage, windowMinutes);
+    if (cached !== null && cached.fingerprint === fingerprint) {
+      return this.toSummaryResponse(cached, true);
     }
-    const nameById = new Map(members.map((m) => [m.memberId, m.name]));
-    // Deterministic digest (no LLM): Sarvam chat echoes transcripts for free-form
-    // summarization (verified live), while extraction-style tasks work fine.
-    // Upgrade path: a dedicated summarization model/prompt when one proves reliable.
-    const lines = recent.map(
-      (m) => `• ${nameById.get(m.senderId) ?? m.senderId} (${m.sourceLanguage}): ${m.sourceText}`,
-    );
-    return { summary: `Last ${recent.length} messages:\n${lines.join('\n')}` };
+
+    const generated = await generateSummaryText({
+      client: this.sarvamClient,
+      messages: selectedMessages,
+      tasks: relevantTasks,
+      members,
+      language: targetLanguage,
+      windowMinutes,
+    });
+
+    const stored = await this.store.upsertSummary({
+      roomId: room.id,
+      language: targetLanguage,
+      windowMinutes,
+      fingerprint,
+      summaryText: generated.text,
+      sourceMessageIds: generated.sourceMessageIds,
+      sourceMessageCount: generated.sourceMessageCount,
+    });
+
+    return this.toSummaryResponse(stored, false);
+  }
+
+  async getSummaryAudio(
+    code: string,
+    token: string | null,
+    summaryId: string,
+  ): Promise<{ audio: Buffer; contentType: string }> {
+    const room = await this.requireRoom(code);
+    const member = await this.requireSession(room, token);
+    const summary = await this.store.findSummaryById(summaryId);
+
+    if (summary === null || summary.roomId !== room.id) {
+      throw new AppError(404, 'SUMMARY_NOT_FOUND', 'Summary not found');
+    }
+
+    if (summary.language !== member.language) {
+      throw new AppError(
+        403,
+        'SUMMARY_LANGUAGE_MISMATCH',
+        'Summary language does not match your current listening language',
+      );
+    }
+
+    const cachedAudio = await this.store.getSummaryAudio(summaryId);
+    if (cachedAudio !== null) {
+      return cachedAudio;
+    }
+
+    if (this.sarvamClient === null) {
+      throw sarvamNotConfigured();
+    }
+
+    const synthesized = await synthesizeSpeech(this.sarvamClient, {
+      text: summary.summaryText,
+      languageCode: summary.language,
+      speaker: ttsSpeakerFor(summary.language),
+    });
+
+    await this.store.updateSummaryAudio(summaryId, synthesized.audio, synthesized.contentType);
+
+    return { audio: synthesized.audio, contentType: synthesized.contentType };
+  }
+
+  private toSummaryResponse(
+    summary: StoredSummary,
+    cached: boolean,
+  ): RoomSummaryResponse {
+    return {
+      summaryId: summary.id,
+      language: summary.language,
+      windowMinutes: summary.windowMinutes,
+      text: summary.summaryText,
+      sourceMessageCount: summary.sourceMessageCount,
+      sourceMessageIds: summary.sourceMessageIds,
+      generatedAt: summary.createdAt,
+      audioReady: summary.audioReady,
+      cached,
+    };
   }
 
   private async taskResult(

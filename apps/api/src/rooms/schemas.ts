@@ -100,6 +100,11 @@ export const taskParamsSchema = z.object({
   taskId: z.string().uuid(),
 });
 
+export const summaryParamsSchema = z.object({
+  code: roomCodeSchema,
+  summaryId: z.string().uuid(),
+});
+
 export const socketJoinPayloadSchema = z
   .object({
     code: roomCodeSchema,

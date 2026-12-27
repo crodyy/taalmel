@@ -6,6 +6,7 @@ import {
   createTask as createTaskApi,
   fetchAudioBlob,
   fetchRoom,
+  fetchSummaryAudioBlob,
   joinRoom as joinRoomApi,
   leaveRoom as leaveRoomApi,
   previewRoom,
@@ -17,7 +18,7 @@ import {
   type RoomPreview,
 } from './api';
 import { clearSession, loadSession, saveSession, uid } from './profile';
-import type { Language, Member, RoomState, Task } from './types';
+import type { Language, Member, RoomState, RoomSummary, Task } from './types';
 
 export type ConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'disconnected';
 
@@ -45,7 +46,8 @@ export interface Transport {
     input: { text?: string; audio?: Blob; duration?: number },
   ): Promise<RoomState>;
   fetchAudioUrl(code: string, messageId: string, kind: 'original' | Language): Promise<string>;
-  summarize(code: string): Promise<string>;
+  summarize(code: string): Promise<RoomSummary>;
+  fetchSummaryAudio(code: string, summaryId: string): Promise<Blob>;
   updateTask(code: string, task: Task): Promise<RoomState>;
   respond(
     code: string,
@@ -273,7 +275,7 @@ class RealTransport implements Transport {
     return URL.createObjectURL(blob);
   }
 
-  async summarize(code: string): Promise<string> {
+  async summarize(code: string): Promise<RoomSummary> {
     const normalized = normalizeCode(code);
     const session = loadSession(normalized);
     if (!session) {
@@ -283,8 +285,20 @@ class RealTransport implements Transport {
         'Your session for this channel is missing. Please join again.',
       );
     }
-    const result = await summarizeRoom(normalized, session.token);
-    return result.summary;
+    return summarizeRoom(normalized, session.token);
+  }
+
+  async fetchSummaryAudio(code: string, summaryId: string): Promise<Blob> {
+    const normalized = normalizeCode(code);
+    const session = loadSession(normalized);
+    if (!session) {
+      throw new ApiError(
+        401,
+        'UNAUTHENTICATED',
+        'Your session for this channel is missing. Please join again.',
+      );
+    }
+    return fetchSummaryAudioBlob(normalized, summaryId, session.token);
   }
 
   async updateTask(code: string, task: Task): Promise<RoomState> {

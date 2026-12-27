@@ -16,9 +16,11 @@ import {
   type RoomStore,
   type StoredMember,
   type StoredMessage,
+  type StoredSummary,
   type StoredTask,
   type TaskPatch,
   type TaskView,
+  type UpsertSummaryInput,
 } from './types.js';
 
 interface RoomRow {
@@ -124,6 +126,50 @@ function mapMessage(row: MessageRow): StoredMessage {
     audioContentType: row.audio_content_type,
     durationSeconds: row.duration_sec,
     createdAt: toIso(row.created_at),
+  };
+}
+
+interface SummaryRow {
+  id: string;
+  room_id: string;
+  language: string;
+  window_minutes: number;
+  fingerprint: string;
+  summary_text: string;
+  source_message_ids: unknown;
+  source_message_count: number;
+  audio_ready: boolean;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+const SUMMARY_COLUMNS =
+  'id, room_id, language, window_minutes, fingerprint, summary_text, source_message_ids, source_message_count, (audio is not null) as audio_ready, created_at, updated_at';
+
+function parseSourceMessageIds(value: unknown): string[] {
+  const parsed =
+    typeof value === 'string'
+      ? (JSON.parse(value) as unknown)
+      : value;
+  if (!Array.isArray(parsed)) {
+    return [];
+  }
+  return parsed.filter((item): item is string => typeof item === 'string');
+}
+
+function mapSummary(row: SummaryRow): StoredSummary {
+  return {
+    id: row.id,
+    roomId: row.room_id,
+    language: row.language as Language,
+    windowMinutes: row.window_minutes,
+    fingerprint: row.fingerprint,
+    summaryText: row.summary_text,
+    sourceMessageIds: parseSourceMessageIds(row.source_message_ids),
+    sourceMessageCount: row.source_message_count,
+    audioReady: row.audio_ready,
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
   };
 }
 
@@ -664,6 +710,99 @@ export class PostgresRoomStore implements RoomStore {
     } finally {
       client.release();
     }
+  }
+
+  async findSummary(
+    roomId: string,
+    language: Language,
+    windowMinutes: number,
+  ): Promise<StoredSummary | null> {
+    const result = await this.pool.query<SummaryRow>(
+      `select ${SUMMARY_COLUMNS}
+       from room_summaries
+       where room_id = $1 and language = $2 and window_minutes = $3`,
+      [roomId, language, windowMinutes],
+    );
+    const row = result.rows[0];
+    return row === undefined ? null : mapSummary(row);
+  }
+
+  async findSummaryById(summaryId: string): Promise<StoredSummary | null> {
+    const result = await this.pool.query<SummaryRow>(
+      `select ${SUMMARY_COLUMNS}
+       from room_summaries
+       where id = $1`,
+      [summaryId],
+    );
+    const row = result.rows[0];
+    return row === undefined ? null : mapSummary(row);
+  }
+
+  async upsertSummary(input: UpsertSummaryInput): Promise<StoredSummary> {
+    const result = await this.pool.query<SummaryRow>(
+      `insert into room_summaries
+         (room_id, language, window_minutes, fingerprint, summary_text, source_message_ids, source_message_count)
+       values ($1, $2, $3, $4, $5, $6::jsonb, $7)
+       on conflict (room_id, language, window_minutes) do update set
+         fingerprint = excluded.fingerprint,
+         summary_text = excluded.summary_text,
+         source_message_ids = excluded.source_message_ids,
+         source_message_count = excluded.source_message_count,
+         audio = null,
+         audio_content_type = null,
+         created_at = now(),
+         updated_at = now()
+       returning ${SUMMARY_COLUMNS}`,
+      [
+        input.roomId,
+        input.language,
+        input.windowMinutes,
+        input.fingerprint,
+        input.summaryText,
+        JSON.stringify(input.sourceMessageIds),
+        input.sourceMessageCount,
+      ],
+    );
+    const row = result.rows[0];
+    if (row === undefined) {
+      throw new Error('Summary upsert returned no row');
+    }
+    return mapSummary(row);
+  }
+
+  async updateSummaryAudio(
+    summaryId: string,
+    audio: Buffer,
+    contentType: string,
+  ): Promise<void> {
+    await this.pool.query(
+      `update room_summaries
+       set audio = $2, audio_content_type = $3, updated_at = now()
+       where id = $1`,
+      [summaryId, audio, contentType],
+    );
+  }
+
+  async getSummaryAudio(
+    summaryId: string,
+  ): Promise<{ audio: Buffer; contentType: string } | null> {
+    const result = await this.pool.query<{
+      audio: Buffer;
+      audio_content_type: string | null;
+    }>(
+      `select audio, audio_content_type
+       from room_summaries
+       where id = $1 and audio is not null`,
+      [summaryId],
+    );
+    const row = result.rows[0];
+    if (row === undefined) {
+      return null;
+    }
+    return {
+      audio: row.audio,
+      contentType: row.audio_content_type ?? 'audio/wav',
+    };
   }
 
   async close(): Promise<void> {
