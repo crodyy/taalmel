@@ -10,10 +10,11 @@ import { DuplicateRoomCodeError } from '../src/rooms/types.js';
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
 const describeWithDatabase = testDatabaseUrl ? describe : describe.skip;
 
-const migrationSql = readFileSync(
-  new URL('../../../supabase/migrations/20261226000001_create_rooms.sql', import.meta.url),
-  'utf8',
-);
+const migrations = [
+  '20261226000001_create_rooms.sql',
+  '20261228000001_create_room_summaries.sql',
+].map((name) => readFileSync(new URL(`../../../supabase/migrations/${name}`, import.meta.url), 'utf8'));
+
 
 describeWithDatabase('PostgreSQL room store integration', () => {
   let adminPool: Pool;
@@ -37,7 +38,9 @@ describeWithDatabase('PostgreSQL room store integration', () => {
       connectionString: testDatabaseUrl,
       options: `-c search_path=${schema}`,
     });
-    await pool.query(migrationSql);
+    for (const migration of migrations) {
+      await pool.query(migration);
+    }
     store = new PostgresRoomStore(pool);
   });
 
@@ -105,6 +108,40 @@ describeWithDatabase('PostgreSQL room store integration', () => {
     expect(reactivated.leftAt).toBeNull();
     expect(reactivated.name).toBe('Riya Again');
     expect(await store.findActiveMemberByTokenHash('a'.repeat(64))).not.toBeNull();
+  });
+
+  it('stores and reads room summaries including audio bytes', async () => {
+    const room = await store.createRoom({ code: 'SUMMARY1', name: 'Summary room' });
+    const input = {
+      roomId: room.id,
+      language: 'hi' as const,
+      windowMinutes: 30,
+      fingerprint: 'a'.repeat(64),
+      summaryText: 'Summary text',
+      sourceMessageIds: ['m1'],
+      sourceMessageCount: 1,
+    };
+    const stored = await store.upsertSummary(input);
+    expect(await store.findSummary(room.id, 'hi', 30)).toMatchObject({
+      id: stored.id,
+      summaryText: 'Summary text',
+    });
+
+    const updated = await store.upsertSummary({ ...input, summaryText: 'Updated' });
+    expect(updated.summaryText).toBe('Updated');
+    expect(await store.findSummary(room.id, 'hi', 30)).toMatchObject({
+      id: updated.id,
+      summaryText: 'Updated',
+    });
+    expect(await store.findSummary(room.id, 'en', 30)).toBeNull();
+
+    const audioBuffer = Buffer.from('RIFF-test-wav');
+    await store.updateSummaryAudio(stored.id, audioBuffer, 'audio/wav');
+    const found = await store.findSummaryById(stored.id);
+    expect(found?.audioReady).toBe(true);
+    const audio = await store.getSummaryAudio(stored.id);
+    expect(audio?.audio.equals(audioBuffer)).toBe(true);
+    expect(audio?.contentType).toBe('audio/wav');
   });
 
   it('supports the room service flow against PostgreSQL', async () => {

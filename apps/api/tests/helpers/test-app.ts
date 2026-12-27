@@ -18,10 +18,13 @@ import {
   type RoomStore,
   type StoredMember,
   type StoredMessage,
+  type StoredSummary,
   type StoredTask,
   type TaskPatch,
   type TaskView,
+  type UpsertSummaryInput,
 } from '../../src/rooms/types.js';
+import type { SarvamClientPort } from '../../src/sarvam/client.js';
 import { generateRoomCode, generateSessionToken } from '../../src/rooms/session.js';
 
 export const TEST_DATABASE_URL =
@@ -40,6 +43,10 @@ export class MemoryRoomStore implements RoomStore {
   private readonly taskResponses = new Map<
     string,
     Map<string, { accepted: boolean; done: boolean }>
+  >();
+  private readonly summaries = new Map<
+    string,
+    StoredSummary & { audio: Buffer | null; audioContentType: string | null }
   >();
 
   private memberKey(roomId: string, memberId: string): string {
@@ -386,6 +393,102 @@ export class MemoryRoomStore implements RoomStore {
     return { ...task };
   }
 
+  private publicSummary(
+    entry: StoredSummary & { audio: Buffer | null; audioContentType: string | null },
+  ): StoredSummary {
+    const { audio, audioContentType: _audioContentType, ...rest } = entry;
+    void _audioContentType;
+    return { ...rest, sourceMessageIds: [...rest.sourceMessageIds], audioReady: audio !== null };
+  }
+
+  async findSummary(
+    roomId: string,
+    language: Language,
+    windowMinutes: number,
+  ): Promise<StoredSummary | null> {
+    await Promise.resolve();
+    for (const entry of this.summaries.values()) {
+      if (
+        entry.roomId === roomId &&
+        entry.language === language &&
+        entry.windowMinutes === windowMinutes
+      ) {
+        return this.publicSummary(entry);
+      }
+    }
+    return null;
+  }
+
+  async findSummaryById(summaryId: string): Promise<StoredSummary | null> {
+    await Promise.resolve();
+    const entry = this.summaries.get(summaryId);
+    return entry === undefined ? null : this.publicSummary(entry);
+  }
+
+  async upsertSummary(input: UpsertSummaryInput): Promise<StoredSummary> {
+    await Promise.resolve();
+    const now = new Date().toISOString();
+    let existing: (StoredSummary & { audio: Buffer | null; audioContentType: string | null }) | undefined;
+    for (const entry of this.summaries.values()) {
+      if (
+        entry.roomId === input.roomId &&
+        entry.language === input.language &&
+        entry.windowMinutes === input.windowMinutes
+      ) {
+        existing = entry;
+        break;
+      }
+    }
+
+    const entry = {
+      id: existing?.id ?? randomUUID(),
+      roomId: input.roomId,
+      language: input.language,
+      windowMinutes: input.windowMinutes,
+      fingerprint: input.fingerprint,
+      summaryText: input.summaryText,
+      sourceMessageIds: [...input.sourceMessageIds],
+      sourceMessageCount: input.sourceMessageCount,
+      audioReady: false,
+      audio: null,
+      audioContentType: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.summaries.set(entry.id, entry);
+    return this.publicSummary(entry);
+  }
+
+  async updateSummaryAudio(
+    summaryId: string,
+    audio: Buffer,
+    contentType: string,
+  ): Promise<void> {
+    await Promise.resolve();
+    const entry = this.summaries.get(summaryId);
+    if (entry === undefined) {
+      return;
+    }
+    entry.audio = audio;
+    entry.audioContentType = contentType;
+    entry.audioReady = true;
+    entry.updatedAt = new Date().toISOString();
+  }
+
+  async getSummaryAudio(
+    summaryId: string,
+  ): Promise<{ audio: Buffer; contentType: string } | null> {
+    await Promise.resolve();
+    const entry = this.summaries.get(summaryId);
+    if (entry === undefined || entry.audio === null) {
+      return null;
+    }
+    return {
+      audio: entry.audio,
+      contentType: entry.audioContentType ?? 'audio/wav',
+    };
+  }
+
   async close(): Promise<void> {
     // No external resources to close.
   }
@@ -404,6 +507,8 @@ export interface TestContextOptions {
   store?: RoomStore;
   generateRoomCode?: () => string;
   generateSessionToken?: () => string;
+  sarvamClient?: SarvamClientPort | null;
+  now?: () => number;
 }
 
 export interface TestContext {
@@ -420,6 +525,8 @@ export function createTestContext(
     roomStore: store,
     generateRoomCode: options.generateRoomCode ?? generateRoomCode,
     generateSessionToken: options.generateSessionToken ?? generateSessionToken,
+    ...(options.sarvamClient !== undefined ? { sarvamClient: options.sarvamClient } : {}),
+    ...(options.now !== undefined ? { now: options.now } : {}),
   });
 
   return { app, store };

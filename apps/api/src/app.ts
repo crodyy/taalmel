@@ -3,7 +3,7 @@ import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
 import type { Env } from './config/env.js';
 import { loadSarvamConfig, type SarvamConfig } from './sarvam/config.js';
-import { createSarvamClient } from './sarvam/client.js';
+import { createSarvamClient, type SarvamClientPort } from './sarvam/client.js';
 import { createLoggerOptions } from './lib/logger.js';
 import { registerErrorHandler } from './middleware/error-handler.js';
 import { registerRequestId, REQUEST_ID_HEADER, resolveRequestId } from './middleware/request-id.js';
@@ -20,6 +20,8 @@ export interface BuildAppOptions {
   roomStore: RoomStore;
   generateRoomCode?: () => string;
   generateSessionToken?: () => string;
+  sarvamClient?: SarvamClientPort | null;
+  now?: () => number;
 }
 
 export function buildApp(env: Env, options: BuildAppOptions): FastifyInstance {
@@ -35,13 +37,17 @@ export function buildApp(env: Env, options: BuildAppOptions): FastifyInstance {
     timeoutSeconds: env.SARVAM_TIMEOUT_SECONDS,
     maxRetries: env.SARVAM_MAX_RETRIES,
   });
-  const sarvamClient = createSarvamClient(sarvamConfig);
+  const sarvamClient =
+    options.sarvamClient !== undefined
+      ? options.sarvamClient
+      : createSarvamClient(sarvamConfig);
 
   const roomService = new RoomService({
     store: options.roomStore,
     generateCode: options.generateRoomCode ?? generateRoomCode,
     generateToken: options.generateSessionToken ?? generateSessionToken,
     sarvamClient,
+    ...(options.now !== undefined ? { now: options.now } : {}),
   });
   const realtime = createRealtime(app, env, roomService);
 

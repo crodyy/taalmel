@@ -119,6 +119,30 @@ export interface NewRenditionInput {
   audio: Buffer | null;
 }
 
+export interface StoredSummary {
+  id: string;
+  roomId: string;
+  language: Language;
+  windowMinutes: number;
+  fingerprint: string;
+  summaryText: string;
+  sourceMessageIds: string[];
+  sourceMessageCount: number;
+  audioReady: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpsertSummaryInput {
+  roomId: string;
+  language: Language;
+  windowMinutes: number;
+  fingerprint: string;
+  summaryText: string;
+  sourceMessageIds: string[];
+  sourceMessageCount: number;
+}
+
 export interface RoomPreview {
   code: string;
   name: string;
@@ -202,6 +226,17 @@ export interface RoomStore {
     memberId: string,
     action: 'accept' | 'undo' | 'done',
   ): Promise<StoredTask | null>;
+  findSummary(
+    roomId: string,
+    language: Language,
+    windowMinutes: number,
+  ): Promise<StoredSummary | null>;
+  findSummaryById(summaryId: string): Promise<StoredSummary | null>;
+  upsertSummary(input: UpsertSummaryInput): Promise<StoredSummary>;
+  updateSummaryAudio(summaryId: string, audio: Buffer, contentType: string): Promise<void>;
+  getSummaryAudio(
+    summaryId: string,
+  ): Promise<{ audio: Buffer; contentType: string } | null>;
   close(): Promise<void>;
 }
 

@@ -1,4 +1,4 @@
-import type { Language, Member, Role, RoomState, Task } from './types';
+import type { Language, Member, Role, RoomState, RoomSummary, Task } from './types';
 
 const DEFAULT_API_URL = 'http://localhost:4000';
 
@@ -242,11 +242,36 @@ export function respondTask(
   );
 }
 
-export function summarizeRoom(code: string, token: string): Promise<{ summary: string }> {
-  return request<{ summary: string }>(`/api/v1/rooms/${encodeURIComponent(code)}/summary`, {
+export function summarizeRoom(code: string, token: string): Promise<RoomSummary> {
+  return request<RoomSummary>(`/api/v1/rooms/${encodeURIComponent(code)}/summary`, {
     method: 'POST',
     token,
   });
+}
+
+export async function fetchSummaryAudioBlob(
+  code: string,
+  summaryId: string,
+  token: string,
+): Promise<Blob> {
+  let response: Response;
+  try {
+    response = await fetch(
+      `${apiBaseUrl()}/api/v1/rooms/${encodeURIComponent(code)}/summaries/${encodeURIComponent(summaryId)}/audio`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      },
+    );
+  } catch {
+    throw new ApiError(
+      0,
+      'NETWORK_ERROR',
+      'Unable to reach the server. Check your connection and try again.',
+    );
+  }
+  await sendAndParseError(response);
+  return response.blob();
 }
 
 export async function fetchAudioBlob(

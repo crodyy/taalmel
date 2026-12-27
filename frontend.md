@@ -1,11 +1,12 @@
 # Taalmel — Frontend handoff for the backend engineer
 
 Last updated: 26 Dec 2026.
-Status: **Rooms/members realtime (Milestone 3), messaging pipeline (Milestone 4 slice A:
-voice/text → STT → per-language translate+TTS → persist → broadcast) and tasks (slice B:
-auto-draft extraction → private draft → publish → atomic accept) are wired and
-live-verified against Supabase + Sarvam.**
-Read with `plan.md` (product plan) and `README.md` (Milestone 3 backend/API contract).
+Status: **Rooms/members realtime, messaging pipeline (Milestone 4 slice A:
+voice/text → STT → per-language translate+TTS → persist → broadcast), tasks (slice B:
+auto-draft extraction → private draft → publish → atomic accept) and the multilingual
+catch-up summary (Milestone 5: AI summaries, localization and lazy summary audio) are
+wired against Supabase + Sarvam.**
+Read with `plan.md` (product plan) and `README.md` (Milestone 5 backend/API contract).
 This file describes the frontend routes, types, transport, authentication storage and
 socket contracts. UI polish is still in progress (visual styling will keep changing);
 routes, types and the transport contract below are the stable part.
@@ -43,7 +44,7 @@ Cross-phone testing requires a device-reachable `NEXT_PUBLIC_API_URL`, matching
 | Backend wiring         | Real `Transport` over REST (`lib/api.ts`) + Socket.IO (`lib/transport.ts`)                                                                                                                                                 | UI talks only to the transport seam; room sync works across devices                |
 | Demo helpers           | **No auto-accept bots**                                                                                                                                                                                                    | Manual multi-session test only (see §8)                                            |
 | Playback              | Server TTS audio per rendition (`GET …/renditions/:lang/audio`), `speechSynthesis` fallback                                                                                                                                  | Audio stored as bytea in Postgres for the demo; move to Storage signed URLs later  |
-| Languages in UI        | All 11 PDF "voice" languages selectable: `hi bn ta te mr gu kn ml pa or en`                                                                                                                                                | Messaging/translation pipeline is not implemented yet                              |
+| Languages in UI        | All 11 PDF "voice" languages selectable: `hi bn ta te mr gu kn ml pa or en`                                                                                                                                                | Messaging/translation pipeline is wired; see README for coverage notes              |
 | Navigation             | Floating thin frosted **dock** (icons only: Channels / logo / Account); hidden in the wide room layout, where a channels sidebar shows instead                                                                             | User direction, 26 Dec                                                             |
 | Visuals                | Warm "PDF" theme: cream ground, brown ink, terracotta accent, soft surface panels/cards, hairline borders. Inline SVG logos + flat `CharacterAvatar` portraits (`components/Icons.tsx`). **No emoji in the UI.**           | User shared `Taalmel app design.pdf`; styling still being polished                 |
 | Fonts                  | Poppins (body + display), self-hosted via `next/font/google` in `app/layout.tsx` — closest free match to Google Sans, which is proprietary and cannot be embedded (**do not hotlink Google Sans / Notion font files**) | User asked for Notion's fonts; matched, not copied                                 |
@@ -146,9 +147,9 @@ Language → speech locale mapping already used by the mock player (`components/
 ## 5. The transport contract — what the backend implements
 
 Frontend talks **only** to `Transport` in `lib/transport.ts`; the minimal REST client is
-`lib/api.ts`. Milestone 3 implements room connectivity asynchronously over REST +
-Socket.IO. Messaging/task methods keep their placeholders for later milestones and do
-not fabricate mock data.
+`lib/api.ts`. Room connectivity is implemented asynchronously over REST +
+Socket.IO. Messaging and task methods are implemented over REST; message/task state
+arrives through state snapshots, not socket events.
 
 **Milestone 3 transport signatures (changed from the earlier synchronous mock):**
 
@@ -278,8 +279,7 @@ member disappears from the other tab and from the preview count; rejoining with 
 stored session (if still present) reactivates the same identity. Temporarily disconnect a
 client → membership remains; reconnect/reload → `room:join` reauths and restores state.
 
-Messaging/tasks are intentionally placeholders in the Milestone 3 transport (no mock
-data is created). The later backend acceptance checks for messaging/tasks (duplicate message-id retry, capacity race,
+Messaging/tasks are implemented over REST and persisted through the store. The later backend acceptance checks (duplicate message-id retry, capacity race,
 private drafts, failed TTS, per-language rendition reuse, reconnect mid-pipeline) remain
 future work once those endpoints/events are added.
 
@@ -308,10 +308,9 @@ Deleted in the rebuild (were orphaned/fake): old landing page, `components/Room.
 
 ## 10. Backend handoff checklist
 
-- [x] Milestone 3: implement room creation/preview/retrieval/join/update/leave, persistent
-      membership, bearer + Socket.IO session auth, realtime member sync and reconnect state.
+- [x] Milestone 5: implement the multilingual catch-up summary (structured summaries, localization, cached audio)
 - [x] Milestone 3: replace mock `Transport` internals with real REST + Socket.IO while
-      preserving the UI, routes, static export, and leaving messaging/task methods reserved.
+      preserving the UI, routes, and static export.
 - [ ] Voice upload path (client-generated id, chunked or single-file — pick one, document it) + private clip storage with expiring signed URLs.
 - [ ] Add `audioUrl?: string` to `Rendition` and switch Play from `speechSynthesis` to audio URLs; add a playback queue so clips never overlap (queue is **not built yet** — today Play is per-message).
 - [ ] Server-side Sarvam STT → translate (per language, cached per message+language) → TTS; stream stage updates per §5. Store original transcript + audio regardless of downstream failures.

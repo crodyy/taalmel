@@ -230,8 +230,24 @@ label input:focus, label select:focus,
   color: var(--ink); font: inherit; font-size: 0.95rem; font-weight: 600; cursor: pointer;
   transition: background-color 0.15s ease;
 }
-.catchup:hover { background: #eadfc9; }
+.catchup:hover:not(:disabled) { background: #eadfc9; }
+.catchup:disabled { opacity: 0.65; cursor: wait; }
 .catchup__note { border-left: 2px solid var(--accent); padding: 2px 0 2px 12px; margin: 14px 0 0; }
+.catchup__error { color: var(--accent); font-weight: 600; margin: 10px 0 0; }
+.summary-card {
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg);
+  box-shadow: var(--shadow); padding: 18px 20px; margin: 14px 0 0;
+}
+.summary-card__head {
+  display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-start;
+  justify-content: space-between;
+}
+.summary-card__meta { margin: 0; }
+.summary-card__text { margin-top: 12px; }
+.summary-card__text p { margin: 0 0 6px; }
+.summary-card__title { font-size: 1.05rem; margin: 0 0 8px; }
+.summary-card__gap { display: block; height: 8px; }
+.summary-card__audio { display: block; width: 100%; margin-top: 12px; }
 
 .feed { display: flex; flex-direction: column; gap: 14px; padding: 18px 0; }
 .message-row { display: flex; gap: 14px; align-items: flex-start; }

@@ -10,12 +10,14 @@ That exchange is the release test. A translation tells the crew what was said. T
 
 ## 1. What ships
 
+Status: the multilingual catch-up summary is implemented (Milestone 5).
+
 | Priority | Scope |
 | --- | --- |
 | Required | Join a private event room by invite, choose a display name and listening language, send a short recording, hear translated audio, read both transcripts and replay the original |
 | Required | Suggest a task from a spoken request, let the sender edit or dismiss it, collect individual acceptances and show completion to everyone |
-| Next | Separate volunteer and logistics channels, add a catch-up summary linked to source messages, expand tested language coverage |
-| Deferred | Continuous calls, automatic routing, semantic search, native apps, developer SDK and simulated responders |
+| Implemented | Multilingual catch-up summary: AI-generated 30-minute room summaries (Sarvam 105B), localized via Sarvam Translate, lazy WAV audio via Bulbul v4 Flash, PostgreSQL-cached with fingerprint reuse and audio invalidation |
+| Deferred | Separate volunteer and logistics channels, continuous calls, automatic routing, semantic search, native apps, developer SDK and simulated responders |
 
 Start with Hindi, Telugu and English. After the core test passes, try Bengali, Tamil, Marathi, Gujarati, Kannada, Malayalam, Punjabi and Odia. Count a language only after testing input, translation and playback. Track text-only fallbacks separately.
 

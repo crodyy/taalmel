@@ -12,6 +12,7 @@ import {
   respondBodySchema,
   roomParamsSchema,
   sendMessageFieldsSchema,
+  summaryParamsSchema,
   taskParamsSchema,
   updateMemberBodySchema,
   updateTaskBodySchema,
@@ -177,6 +178,13 @@ export const roomRoutes: FastifyPluginCallback<RoomRoutesOptions> = (app, option
     const { code } = parseInput(roomParamsSchema, request.params);
     const token = extractBearerToken(request.headers.authorization);
     return roomService.summarize(code, token);
+  });
+
+  app.post('/rooms/:code/summaries/:summaryId/audio', async (request, reply) => {
+    const { code, summaryId } = parseInput(summaryParamsSchema, request.params);
+    const token = extractBearerToken(request.headers.authorization);
+    const { audio, contentType } = await roomService.getSummaryAudio(code, token, summaryId);
+    return reply.type(contentType).send(audio);
   });
 
   done();

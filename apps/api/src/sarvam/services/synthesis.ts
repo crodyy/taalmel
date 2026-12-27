@@ -2,7 +2,7 @@ import { AppError } from '../../errors/app-error.js';
 import type { SarvamAI } from 'sarvamai';
 import type { SarvamClientPort } from '../client.js';
 import type { SynthesisResult } from '../types.js';
-import { SARVAM_MODELS, toSarvamLanguageCode } from '../config.js';
+import { SARVAM_LIMITS, SARVAM_MODELS, toSarvamLanguageCode } from '../config.js';
 import { mapProviderError } from '../errors.js';
 
 const SYNTHESIS_MODEL = SARVAM_MODELS.synthesis;
@@ -33,6 +33,14 @@ export async function synthesizeSpeech(
 
   if (!input.speaker || input.speaker.trim().length === 0) {
     throw new AppError(400, 'MISSING_SPEAKER', 'A speaker ID is required');
+  }
+
+  if (input.text.length > SARVAM_LIMITS.synthesisMaxCharacters) {
+    throw new AppError(
+      400,
+      'TEXT_TOO_LONG',
+      `Bulbul synthesis supports at most ${String(SARVAM_LIMITS.synthesisMaxCharacters)} characters`,
+    );
   }
 
   const request: Parameters<SarvamClientPort['textToSpeech']['convert']>[0] = {

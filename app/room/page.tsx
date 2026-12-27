@@ -1,16 +1,25 @@
 'use client';
 
-import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import type { Language, Member, Message, RoomState, Task } from '@/lib/types';
 import { LANGUAGES, LANGUAGE_NAMES } from '@/lib/types';
+import {
+  canRequestSummary,
+  initialSummaryUiState,
+  summaryAudioButtonLabel,
+  summaryHasRetry,
+  summaryMeta,
+  summaryLines,
+  summaryUiReducer,
+} from '@/lib/summary';
 import { clearSession, loadRecentRooms, loadSession, uid } from '@/lib/profile';
 import { transport, type ConnectionStatus } from '@/lib/transport';
 import { ApiError, apiErrorMessage } from '@/lib/api';
 import MessageItem from '@/components/MessageItem';
 import TaskCard from '@/components/TaskCard';
 import TalkBar from '@/components/TalkBar';
-import { CharacterAvatar, MicIcon } from '@/components/Icons';
+import { CharacterAvatar, MicIcon, PlayIcon } from '@/components/Icons';
 
 function statusLabel(status: ConnectionStatus): string | null {
   if (status === 'connected') return null;
@@ -27,11 +36,49 @@ function RoomInner() {
   const [me, setMe] = useState<Member | null>(null);
   const [room, setRoom] = useState<RoomState | null>(null);
   const [query, setQuery] = useState('');
-  const [catchup, setCatchup] = useState('');
+  const [summaryState, dispatchSummary] = useReducer(summaryUiReducer, initialSummaryUiState);
   const [status, setStatus] = useState<ConnectionStatus>('connecting');
   const [error, setError] = useState('');
   const [leaving, setLeaving] = useState(false);
   const feedRef = useRef<HTMLDivElement>(null);
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const audioUrlRef = useRef<string | null>(null);
+  const summaryIdRef = useRef<string | null>(null);
+  const summaryRequestRef = useRef(0);
+  const audioRequestRef = useRef(0);
+  const autoPlayRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (audioUrlRef.current) {
+        URL.revokeObjectURL(audioUrlRef.current);
+        audioUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    audioUrlRef.current = summaryState.audioUrl;
+  }, [summaryState.audioUrl]);
+
+  useEffect(() => {
+    if (!summaryState.audioUrl || !autoPlayRef.current) return;
+    autoPlayRef.current = false;
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.currentTime = 0;
+    void audio.play().catch(() => {
+      if (mountedRef.current) {
+        dispatchSummary({
+          type: 'audio-error',
+          message: 'Could not play the summary audio. Press Retry audio to try again.',
+        });
+      }
+    });
+  }, [summaryState.audioUrl]);
 
   useEffect(() => {
     if (!code) {
@@ -139,6 +186,18 @@ function RoomInner() {
     );
   }
 
+  const clearSummary = () => {
+    summaryRequestRef.current += 1;
+    audioRequestRef.current += 1;
+    autoPlayRef.current = false;
+    summaryIdRef.current = null;
+    if (audioUrlRef.current) {
+      URL.revokeObjectURL(audioUrlRef.current);
+      audioUrlRef.current = null;
+    }
+    dispatchSummary({ type: 'reset' });
+  };
+
   const changeLanguage = async (language: Language) => {
     const previous = me;
     const updated = { ...me, language };
@@ -147,6 +206,9 @@ function RoomInner() {
     try {
       const saved = await transport.updateMember(code, updated);
       setMe(saved);
+      // A new listening language has a different summary cache key, so the
+      // summary and its audio are discarded after the profile update lands.
+      clearSummary();
     } catch (err) {
       setMe(previous);
       setError(apiErrorMessage(err));
@@ -182,13 +244,71 @@ function RoomInner() {
   };
 
   const runCatchup = async () => {
-    setCatchup('Summarising…');
-    setError('');
+    if (!canRequestSummary(summaryState)) return;
+    const requestId = summaryRequestRef.current + 1;
+    summaryRequestRef.current = requestId;
+    dispatchSummary({ type: 'request-start' });
     try {
-      setCatchup(await transport.summarize(code));
+      const result = await transport.summarize(code);
+      if (!mountedRef.current || requestId !== summaryRequestRef.current) return;
+      const sameSummary = summaryIdRef.current === result.summaryId;
+      if (!sameSummary) {
+        audioRequestRef.current += 1;
+        autoPlayRef.current = false;
+        if (audioUrlRef.current) {
+          URL.revokeObjectURL(audioUrlRef.current);
+          audioUrlRef.current = null;
+        }
+      }
+      summaryIdRef.current = result.summaryId;
+      dispatchSummary({ type: 'request-success', summary: result });
     } catch (err) {
-      setCatchup('');
-      setError(apiErrorMessage(err));
+      if (!mountedRef.current || requestId !== summaryRequestRef.current) return;
+      dispatchSummary({ type: 'request-error', message: apiErrorMessage(err) });
+    }
+  };
+
+  const playSummary = async () => {
+    const summary = summaryState.summary;
+    if (!summary || summaryState.audioLoading) return;
+
+    if (summaryState.audioUrl) {
+      const audio = audioRef.current;
+      if (!audio) return;
+      audio.currentTime = 0;
+      try {
+        await audio.play();
+      } catch {
+        dispatchSummary({
+          type: 'audio-error',
+          message: 'Could not play the summary audio. Press Retry audio to try again.',
+        });
+      }
+      return;
+    }
+
+    const requestId = audioRequestRef.current + 1;
+    audioRequestRef.current = requestId;
+    dispatchSummary({ type: 'audio-start' });
+    try {
+      const blob = await transport.fetchSummaryAudio(code, summary.summaryId);
+      if (
+        !mountedRef.current ||
+        requestId !== audioRequestRef.current ||
+        summaryIdRef.current !== summary.summaryId
+      ) {
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      if (audioUrlRef.current) {
+        URL.revokeObjectURL(audioUrlRef.current);
+      }
+      audioUrlRef.current = url;
+      autoPlayRef.current = true;
+      dispatchSummary({ type: 'audio-success', audioUrl: url });
+    } catch (err) {
+      if (!mountedRef.current || requestId !== audioRequestRef.current) return;
+      dispatchSummary({ type: 'audio-error', message: apiErrorMessage(err) });
     }
   };
 
@@ -314,14 +434,85 @@ function RoomInner() {
           />
         </div>
 
-        <button type="button" className="catchup" onClick={() => void runCatchup()}>
-          Catch me up on the last 30 minutes
+        <button
+          type="button"
+          className="catchup"
+          disabled={summaryState.loading}
+          onClick={() => void runCatchup()}
+        >
+          {summaryState.loading
+            ? 'Summarising the last 30 minutes…'
+            : 'Catch me up on the last 30 minutes'}
         </button>
-        {catchup && (
-          <p className="catchup__note" role="status">
-            {catchup}
+        {summaryState.error && (
+          <p className="catchup__error" role="alert">
+            {summaryState.error}
           </p>
         )}
+        {summaryState.summary && (() => {
+          const summary = summaryState.summary;
+          const meta = summaryMeta(summary, LANGUAGE_NAMES[summary.language as Language]);
+          return (
+            <section className="summary-card" aria-label="Catch-up summary" aria-live="polite">
+              <header className="summary-card__head">
+                <div>
+                  <p className="task__label">
+                    Catch-up · last {summary.windowMinutes} minutes
+                  </p>
+                  <p className="summary-card__meta muted">
+                    {meta.languageLabel} · {meta.sourceCountLabel} · {meta.cacheLabel}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn--primary btn--small icontext"
+                  disabled={summaryState.audioLoading}
+                  onClick={() => void playSummary()}
+                >
+                  <PlayIcon width={13} height={13} />{' '}
+                  {summaryAudioButtonLabel(summaryState)}
+                </button>
+              </header>
+
+              <div className="summary-card__text">
+                {summaryLines(summary.text).map((line, index) =>
+                  line.length === 0 ? (
+                    <span key={index} className="summary-card__gap" aria-hidden />
+                  ) : index === 0 ? (
+                    <h2 key={index} className="summary-card__title">
+                      {line}
+                    </h2>
+                  ) : (
+                    <p key={index}>{line}</p>
+                  ),
+                )}
+              </div>
+
+              {summaryState.audioUrl && (
+                <audio
+                  ref={audioRef}
+                  className="summary-card__audio"
+                  controls
+                  src={summaryState.audioUrl}
+                />
+              )}
+              {summaryState.audioError && (
+                <p className="catchup__error" role="alert">
+                  {summaryState.audioError}{' '}
+                  {summaryHasRetry(summaryState) && (
+                    <button
+                      type="button"
+                      className="linkbtn"
+                      onClick={() => void playSummary()}
+                    >
+                      Retry audio
+                    </button>
+                  )}
+                </p>
+              )}
+            </section>
+          );
+        })()}
 
         <div className="members-mobile">{membersCard}</div>
 

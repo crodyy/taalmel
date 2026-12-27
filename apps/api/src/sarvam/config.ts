@@ -16,6 +16,8 @@ export const SARVAM_MODELS = {
   synthesis: 'bulbul:v4-flash',
   /** Task extraction: sarvam-105b via the V2 chat completions API. */
   taskExtraction: 'sarvam-105b',
+  /** Room catch-up summarization: sarvam-105b via the V2 chat completions API. */
+  summarization: 'sarvam-105b',
 } as const;
 
 export type SarvamModelId = (typeof SARVAM_MODELS)[keyof typeof SARVAM_MODELS];

@@ -70,6 +70,18 @@ export interface RoomState {
   tasks: Task[];
 }
 
+export interface RoomSummary {
+  summaryId: string;
+  language: Language;
+  windowMinutes: number;
+  text: string;
+  sourceMessageCount: number;
+  sourceMessageIds: string[];
+  generatedAt: string;
+  audioReady: boolean;
+  cached: boolean;
+}
+
 export const LANGUAGES: { value: Language; label: string }[] = [
   { value: "hi", label: "हिन्दी · Hindi" },
   { value: "bn", label: "বাংলা · Bengali" },
