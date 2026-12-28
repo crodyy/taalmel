@@ -410,7 +410,12 @@ class RealTransport implements Transport {
     const updated = await updateMemberApi(
       normalized,
       member.id,
-      { name: member.name, language: member.language, role: member.role },
+      {
+        name: member.name,
+        language: member.language,
+        role: member.role,
+        ...(member.voicePreset !== undefined ? { voicePreset: member.voicePreset } : {}),
+      },
       session.token,
     );
     saveSession(normalized, { member: updated, token: session.token });

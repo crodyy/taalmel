@@ -9,6 +9,7 @@ export interface Member {
   name: string;
   language: Language;
   role: Role;
+  voicePreset?: 'male' | 'female' | null;
 }
 
 /** Local device profile (Account page). No login/auth yet. */
