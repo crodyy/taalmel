@@ -101,7 +101,10 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, di
   };
 
   const start = async () => {
-    if (disabled || acquiring || recording) return;
+    // startInFlightRef covers the whole attempt (floor acquire + microphone
+    // permission): a second press while pending is ignored entirely — no new
+    // lease, no new mic request, and no reset of the first attempt's release.
+    if (disabled || recording || startInFlightRef.current) return;
     startInFlightRef.current = true;
     setError("");
     setHeldNote("");

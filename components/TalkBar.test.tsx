@@ -139,6 +139,56 @@ describe('TalkBar hold-to-talk floor + microphone permission race', () => {
     expect(mocks.cancelFloor).toHaveBeenCalledWith('ABC123', 7);
   });
 
+  it('second press while the first attempt is pending is ignored; fresh press works after cleanup', async () => {
+    const permission = deferred<{ getTracks: () => { stop: typeof trackStop }[] }>();
+    getUserMedia.mockImplementation(() => permission.promise);
+
+    await act(async () => {
+      pointer('pointerdown');
+    });
+    await flush();
+    expect(mocks.acquireFloor).toHaveBeenCalledTimes(1);
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+
+    // Release while permission is pending, then press again before it resolves.
+    await act(async () => {
+      pointer('pointerup');
+    });
+    await act(async () => {
+      pointer('pointerdown');
+    });
+    await flush();
+
+    expect(mocks.acquireFloor).toHaveBeenCalledTimes(1);
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      permission.resolve({ getTracks: () => [{ stop: trackStop }] });
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(trackStop).toHaveBeenCalledTimes(1);
+    expect(MockMediaRecorder.instances).toHaveLength(0);
+    expect(onSendVoice).not.toHaveBeenCalled();
+    expect(mocks.cancelFloor).toHaveBeenCalledTimes(1);
+    expect(mocks.cancelFloor).toHaveBeenCalledWith('ABC123', 7);
+
+    // A fresh press after cleanup records and sends normally.
+    await act(async () => {
+      pointer('pointerdown');
+    });
+    await flush();
+    expect(MockMediaRecorder.instances).toHaveLength(1);
+    expect(MockMediaRecorder.instances[0]!.start).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      pointer('pointerup');
+    });
+    await flush();
+    expect(onSendVoice).toHaveBeenCalledTimes(1);
+  });
+
   it('records and sends normally when the microphone resolves while still holding', async () => {
     getUserMedia.mockResolvedValue({ getTracks: () => [{ stop: trackStop }] });
 
