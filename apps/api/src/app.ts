@@ -76,6 +76,8 @@ export function buildApp(env: Env, options: BuildAppOptions): FastifyInstance {
     prefix: '/api/v1',
     roomService,
     publisher: realtime.publisher,
+    guestCookieSecure: env.NODE_ENV === 'production',
+    webOrigins: env.WEB_ORIGINS,
   });
   app.register(aiRoutes, {
     prefix: '/api/v1',

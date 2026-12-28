@@ -15,6 +15,7 @@ export function registerSecurity(app: FastifyInstance, env: Pick<Env, 'WEB_ORIGI
     methods: ALLOWED_METHODS,
     allowedHeaders: ALLOWED_HEADERS,
     exposedHeaders: [REQUEST_ID_HEADER],
+    credentials: true,
     maxAge: 600,
   });
 }

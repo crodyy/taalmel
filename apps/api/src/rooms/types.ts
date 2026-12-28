@@ -81,6 +81,7 @@ export interface MessageView {
   sourceText: string;
   status: string;
   createdAt: number;
+  roomSeq?: number;
   duration?: number;
   hasAudio: boolean;
   taskId?: string;
@@ -95,6 +96,7 @@ export interface StoredMessage {
   sourceLanguage: Language;
   sourceText: string;
   status: string;
+  roomSeq: number;
   audio: Buffer | null;
   audioContentType: string | null;
   durationSeconds: number | null;
@@ -166,6 +168,44 @@ export interface StoredMember {
   joinedAt: string;
   updatedAt: string;
   leftAt: string | null;
+  guestId: string | null;
+  listeningLanguage: Language;
+  historyAfterSeq: number;
+}
+
+export interface StoredGuest {
+  id: string;
+  name: string;
+  role: Role;
+  sessionTokenHash: string;
+  expiresAt: string;
+  revokedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NewGuestInput {
+  name: string;
+  role: Role;
+  sessionTokenHash: string;
+  expiresAt: string;
+}
+
+export interface GuestJoinInput {
+  guestId: string;
+  roomId: string;
+  name: string;
+  role: Role;
+  language: Language;
+  historyAfterSeq: number;
+  sessionTokenHash: string;
+}
+
+export interface StoredSocketCredential {
+  tokenHash: string;
+  roomId: string;
+  memberId: string;
+  expiresAt: string;
 }
 
 export interface MemberProfileInput {
@@ -194,6 +234,7 @@ export interface AuthenticatedMember {
 export interface RoomStore {
   createRoom(input: { code: string; name: string }): Promise<RoomRecord>;
   findRoomByCode(code: string): Promise<RoomRecord | null>;
+  findRoomById(roomId: string): Promise<RoomRecord | null>;
   findMember(roomId: string, memberId: string): Promise<StoredMember | null>;
   insertMember(input: NewStoredMemberInput): Promise<StoredMember>;
   findActiveMemberByTokenHash(tokenHash: string): Promise<AuthenticatedMember | null>;
@@ -206,17 +247,26 @@ export interface RoomStore {
     input: MemberProfilePatch & { roomId: string; memberId: string },
   ): Promise<StoredMember>;
   markMemberLeft(roomId: string, memberId: string): Promise<StoredMember>;
+  insertGuest(input: NewGuestInput): Promise<StoredGuest>;
+  findGuestByTokenHash(tokenHash: string): Promise<StoredGuest | null>;
+  revokeGuest(guestId: string): Promise<void>;
+  findMemberByGuest(guestId: string, roomId: string): Promise<StoredMember | null>;
+  findActiveMemberByGuest(guestId: string): Promise<StoredMember | null>;
+  joinGuestRoom(input: GuestJoinInput): Promise<StoredMember>;
+  maxMessageSeq(roomId: string): Promise<number>;
+  insertSocketCredential(input: StoredSocketCredential): Promise<void>;
+  findSocketCredential(tokenHash: string): Promise<StoredSocketCredential | null>;
   insertMessage(input: NewMessageInput): Promise<StoredMessage>;
   findMessageByClientId(roomId: string, clientId: string): Promise<StoredMessage | null>;
   insertRendition(input: NewRenditionInput): Promise<void>;
-  listMessages(roomId: string): Promise<MessageView[]>;
+  listMessages(roomId: string, afterSeq?: number): Promise<MessageView[]>;
   getMessageAudio(
     messageId: string,
-  ): Promise<{ roomId: string; audio: Buffer; contentType: string } | null>;
+  ): Promise<{ roomId: string; roomSeq: number; audio: Buffer; contentType: string } | null>;
   getRenditionAudio(
     messageId: string,
     language: Language,
-  ): Promise<{ roomId: string; audio: Buffer } | null>;
+  ): Promise<{ roomId: string; roomSeq: number; audio: Buffer } | null>;
   insertTask(input: NewTaskInput): Promise<StoredTask>;
   findTask(taskId: string): Promise<StoredTask | null>;
   updateTask(taskId: string, patch: TaskPatch): Promise<StoredTask>;

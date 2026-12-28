@@ -3,10 +3,12 @@ import {
   DuplicateMemberError,
   DuplicateRoomCodeError,
   type AuthenticatedMember,
+  type GuestJoinInput,
   type Language,
   type MemberProfileInput,
   type MemberProfilePatch,
   type MessageView,
+  type NewGuestInput,
   type NewMessageInput,
   type NewRenditionInput,
   type NewStoredMemberInput,
@@ -14,8 +16,10 @@ import {
   type NewTaskInput,
   type RoomRecord,
   type RoomStore,
+  type StoredGuest,
   type StoredMember,
   type StoredMessage,
+  type StoredSocketCredential,
   type StoredSummary,
   type StoredTask,
   type TaskPatch,
@@ -40,6 +44,9 @@ interface MemberRow {
   joined_at: Date | string;
   updated_at: Date | string;
   left_at: Date | string | null;
+  guest_id: string | null;
+  listening_language: string | null;
+  history_after_seq: string | number;
 }
 
 interface JoinedMemberRow extends MemberRow {
@@ -110,6 +117,7 @@ interface MessageRow {
   audio: Buffer | null;
   audio_content_type: string | null;
   duration_sec: number | null;
+  room_seq: string | number;
   created_at: Date | string;
 }
 
@@ -125,6 +133,7 @@ function mapMessage(row: MessageRow): StoredMessage {
     audio: row.audio,
     audioContentType: row.audio_content_type,
     durationSeconds: row.duration_sec,
+    roomSeq: Number(row.room_seq ?? 0),
     createdAt: toIso(row.created_at),
   };
 }
@@ -147,10 +156,7 @@ const SUMMARY_COLUMNS =
   'id, room_id, language, window_minutes, fingerprint, summary_text, source_message_ids, source_message_count, (audio is not null) as audio_ready, created_at, updated_at';
 
 function parseSourceMessageIds(value: unknown): string[] {
-  const parsed =
-    typeof value === 'string'
-      ? (JSON.parse(value) as unknown)
-      : value;
+  const parsed = typeof value === 'string' ? (JSON.parse(value) as unknown) : value;
   if (!Array.isArray(parsed)) {
     return [];
   }
@@ -184,6 +190,33 @@ function mapMember(row: MemberRow): StoredMember {
     joinedAt: toIso(row.joined_at),
     updatedAt: toIso(row.updated_at),
     leftAt: row.left_at === null ? null : toIso(row.left_at),
+    guestId: row.guest_id ?? null,
+    listeningLanguage: (row.listening_language ?? row.language) as Language,
+    historyAfterSeq: Number(row.history_after_seq ?? 0),
+  };
+}
+
+interface GuestRow {
+  id: string;
+  name: string;
+  role: string;
+  session_token_hash: string;
+  expires_at: Date | string;
+  revoked_at: Date | string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+function mapGuest(row: GuestRow): StoredGuest {
+  return {
+    id: row.id,
+    name: row.name,
+    role: row.role as Role,
+    sessionTokenHash: row.session_token_hash,
+    expiresAt: toIso(row.expires_at),
+    revokedAt: row.revoked_at === null ? null : toIso(row.revoked_at),
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
   };
 }
 
@@ -230,10 +263,19 @@ export class PostgresRoomStore implements RoomStore {
     return row === undefined ? null : mapRoom(row);
   }
 
+  async findRoomById(roomId: string): Promise<RoomRecord | null> {
+    const result = await this.pool.query<RoomRow>(
+      `select id, code, name, created_at from rooms where id = $1`,
+      [roomId],
+    );
+    const row = result.rows[0];
+    return row === undefined ? null : mapRoom(row);
+  }
+
   async findMember(roomId: string, memberId: string): Promise<StoredMember | null> {
     const result = await this.pool.query<MemberRow>(
       `select room_id, member_id, name, language, role, session_token_hash,
-              joined_at, updated_at, left_at
+              joined_at, updated_at, left_at, guest_id, listening_language, history_after_seq
        from room_members
        where room_id = $1 and member_id = $2`,
       [roomId, memberId],
@@ -250,7 +292,7 @@ export class PostgresRoomStore implements RoomStore {
            (room_id, member_id, name, language, role, session_token_hash)
          values ($1, $2, $3, $4, $5, $6)
          returning room_id, member_id, name, language, role, session_token_hash,
-                   joined_at, updated_at, left_at`,
+                   joined_at, updated_at, left_at, guest_id, listening_language, history_after_seq`,
         [
           input.roomId,
           input.memberId,
@@ -279,7 +321,7 @@ export class PostgresRoomStore implements RoomStore {
   async findActiveMemberByTokenHash(tokenHash: string): Promise<AuthenticatedMember | null> {
     const result = await this.pool.query<JoinedMemberRow>(
       `select m.room_id, m.member_id, m.name, m.language, m.role, m.session_token_hash,
-              m.joined_at, m.updated_at, m.left_at,
+              m.joined_at, m.updated_at, m.left_at, m.guest_id, m.listening_language, m.history_after_seq,
               r.code as room_code, r.name as room_name, r.created_at as room_created_at
        from room_members m
        join rooms r on r.id = m.room_id
@@ -307,7 +349,7 @@ export class PostgresRoomStore implements RoomStore {
   async listActiveMembers(roomId: string): Promise<StoredMember[]> {
     const result = await this.pool.query<MemberRow>(
       `select room_id, member_id, name, language, role, session_token_hash,
-              joined_at, updated_at, left_at
+              joined_at, updated_at, left_at, guest_id, listening_language, history_after_seq
        from room_members
        where room_id = $1 and left_at is null
        order by joined_at asc, member_id asc`,
@@ -336,7 +378,7 @@ export class PostgresRoomStore implements RoomStore {
        set name = $3, language = $4, role = $5, left_at = null, updated_at = now()
        where room_id = $1 and member_id = $2
        returning room_id, member_id, name, language, role, session_token_hash,
-                 joined_at, updated_at, left_at`,
+                 joined_at, updated_at, left_at, guest_id, listening_language, history_after_seq`,
       [input.roomId, input.memberId, input.name, input.language, input.role],
     );
     const row = result.rows[0];
@@ -361,6 +403,7 @@ export class PostgresRoomStore implements RoomStore {
     if (input.language !== undefined) {
       values.push(input.language);
       assignments.push(`language = $${String(values.length)}`);
+      assignments.push(`listening_language = $${String(values.length)}`);
     }
     if (input.role !== undefined) {
       values.push(input.role);
@@ -372,7 +415,7 @@ export class PostgresRoomStore implements RoomStore {
        set ${assignments.join(', ')}
        where room_id = $1 and member_id = $2 and left_at is null
        returning room_id, member_id, name, language, role, session_token_hash,
-                 joined_at, updated_at, left_at`,
+                 joined_at, updated_at, left_at, guest_id, listening_language, history_after_seq`,
       values,
     );
     const row = result.rows[0];
@@ -390,7 +433,7 @@ export class PostgresRoomStore implements RoomStore {
        set left_at = now(), updated_at = now()
        where room_id = $1 and member_id = $2 and left_at is null
        returning room_id, member_id, name, language, role, session_token_hash,
-                 joined_at, updated_at, left_at`,
+                 joined_at, updated_at, left_at, guest_id, listening_language, history_after_seq`,
       [roomId, memberId],
     );
     const row = result.rows[0];
@@ -402,6 +445,158 @@ export class PostgresRoomStore implements RoomStore {
     return mapMember(row);
   }
 
+  async insertGuest(input: NewGuestInput): Promise<StoredGuest> {
+    const result = await this.pool.query<GuestRow>(
+      `insert into guest_sessions (name, role, session_token_hash, expires_at)
+       values ($1, $2, $3, $4)
+       returning id, name, role, session_token_hash, expires_at, revoked_at, created_at, updated_at`,
+      [input.name, input.role, input.sessionTokenHash, input.expiresAt],
+    );
+    const row = result.rows[0];
+    if (row === undefined) {
+      throw new Error('Guest insert returned no row');
+    }
+    return mapGuest(row);
+  }
+
+  async findGuestByTokenHash(tokenHash: string): Promise<StoredGuest | null> {
+    const result = await this.pool.query<GuestRow>(
+      `select id, name, role, session_token_hash, expires_at, revoked_at, created_at, updated_at
+       from guest_sessions
+       where session_token_hash = $1`,
+      [tokenHash],
+    );
+    const row = result.rows[0];
+    return row === undefined ? null : mapGuest(row);
+  }
+
+  async revokeGuest(guestId: string): Promise<void> {
+    await this.pool.query(
+      `update guest_sessions set revoked_at = now(), updated_at = now()
+       where id = $1 and revoked_at is null`,
+      [guestId],
+    );
+  }
+
+  async findMemberByGuest(guestId: string, roomId: string): Promise<StoredMember | null> {
+    const result = await this.pool.query<MemberRow>(
+      `select room_id, member_id, name, language, role, session_token_hash,
+              joined_at, updated_at, left_at, guest_id, listening_language, history_after_seq
+       from room_members
+       where guest_id = $1 and room_id = $2`,
+      [guestId, roomId],
+    );
+    const row = result.rows[0];
+    return row === undefined ? null : mapMember(row);
+  }
+
+  async findActiveMemberByGuest(guestId: string): Promise<StoredMember | null> {
+    const result = await this.pool.query<MemberRow>(
+      `select room_id, member_id, name, language, role, session_token_hash,
+              joined_at, updated_at, left_at, guest_id, listening_language, history_after_seq
+       from room_members
+       where guest_id = $1 and left_at is null
+       limit 1`,
+      [guestId],
+    );
+    const row = result.rows[0];
+    return row === undefined ? null : mapMember(row);
+  }
+
+  async joinGuestRoom(input: GuestJoinInput): Promise<StoredMember> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('begin');
+      await client.query(`select id from guest_sessions where id = $1 for update`, [input.guestId]);
+      await client.query(
+        `update room_members
+         set left_at = now(), updated_at = now()
+         where guest_id = $1 and room_id <> $2 and left_at is null`,
+        [input.guestId, input.roomId],
+      );
+      const result = await client.query<MemberRow>(
+        `insert into room_members
+           (room_id, member_id, name, language, role, session_token_hash, guest_id, listening_language, history_after_seq)
+         values ($1, $2, $3, $4, $5, $6, $7, $4, $8)
+         on conflict (room_id, member_id) do update
+           set name = excluded.name,
+               language = excluded.language,
+               role = excluded.role,
+               session_token_hash = excluded.session_token_hash,
+               guest_id = excluded.guest_id,
+               listening_language = excluded.listening_language,
+               history_after_seq = excluded.history_after_seq,
+               joined_at = now(),
+               updated_at = now(),
+               left_at = null
+         returning room_id, member_id, name, language, role, session_token_hash,
+                   joined_at, updated_at, left_at, guest_id, listening_language, history_after_seq`,
+        [
+          input.roomId,
+          input.guestId,
+          input.name,
+          input.language,
+          input.role,
+          input.sessionTokenHash,
+          input.guestId,
+          input.historyAfterSeq,
+        ],
+      );
+      await client.query('commit');
+      const row = result.rows[0];
+      if (row === undefined) {
+        throw new Error('Guest room join returned no row');
+      }
+      return mapMember(row);
+    } catch (error) {
+      await client.query('rollback');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async maxMessageSeq(roomId: string): Promise<number> {
+    const result = await this.pool.query<{ max_seq: string | number }>(
+      `select coalesce(max(room_seq), 0) as max_seq from messages where room_id = $1`,
+      [roomId],
+    );
+    return Number(result.rows[0]?.max_seq ?? 0);
+  }
+
+  async insertSocketCredential(input: StoredSocketCredential): Promise<void> {
+    await this.pool.query(
+      `insert into socket_credentials (token_hash, room_id, member_id, expires_at)
+       values ($1, $2, $3, $4)
+       on conflict (token_hash) do nothing`,
+      [input.tokenHash, input.roomId, input.memberId, input.expiresAt],
+    );
+  }
+
+  async findSocketCredential(tokenHash: string): Promise<StoredSocketCredential | null> {
+    const result = await this.pool.query<{
+      token_hash: string;
+      room_id: string;
+      member_id: string;
+      expires_at: Date | string;
+    }>(
+      `select token_hash, room_id, member_id, expires_at
+       from socket_credentials
+       where token_hash = $1`,
+      [tokenHash],
+    );
+    const row = result.rows[0];
+    if (row === undefined) {
+      return null;
+    }
+    return {
+      tokenHash: row.token_hash,
+      roomId: row.room_id,
+      memberId: row.member_id,
+      expiresAt: toIso(row.expires_at),
+    };
+  }
+
   async insertMessage(input: NewMessageInput): Promise<StoredMessage> {
     const result = await this.pool.query<MessageRow>(
       `insert into messages
@@ -409,7 +604,7 @@ export class PostgresRoomStore implements RoomStore {
        values ($1, $2, $3, $4, $5, $6, $7, $8)
        on conflict (room_id, client_id) do nothing
        returning id, room_id, client_id, sender_id, source_language, source_text, status,
-                 audio, audio_content_type, duration_sec, created_at`,
+                 audio, audio_content_type, duration_sec, room_seq, created_at`,
       [
         input.roomId,
         input.clientId,
@@ -435,7 +630,7 @@ export class PostgresRoomStore implements RoomStore {
   async findMessageByClientId(roomId: string, clientId: string): Promise<StoredMessage | null> {
     const result = await this.pool.query<MessageRow>(
       `select id, room_id, client_id, sender_id, source_language, source_text, status,
-              audio, audio_content_type, duration_sec, created_at
+              audio, audio_content_type, duration_sec, room_seq, created_at
        from messages
        where room_id = $1 and client_id = $2`,
       [roomId, clientId],
@@ -453,7 +648,7 @@ export class PostgresRoomStore implements RoomStore {
     );
   }
 
-  async listMessages(roomId: string): Promise<MessageView[]> {
+  async listMessages(roomId: string, afterSeq = 0): Promise<MessageView[]> {
     interface ListRow {
       id: string;
       sender_id: string;
@@ -461,13 +656,14 @@ export class PostgresRoomStore implements RoomStore {
       source_text: string;
       status: string;
       duration_sec: number | null;
+      room_seq: string | number;
       created_at: Date | string;
       has_audio: boolean;
       task_id: string | null;
     }
     const result = await this.pool.query<ListRow>(
       `select m.id, m.sender_id, m.source_language, m.source_text, m.status, m.duration_sec,
-              m.created_at, (m.audio is not null) as has_audio, t.id as task_id
+              m.room_seq, m.created_at, (m.audio is not null) as has_audio, t.id as task_id
        from messages m
        left join lateral (
          select id from tasks
@@ -475,9 +671,9 @@ export class PostgresRoomStore implements RoomStore {
          order by created_at desc
          limit 1
        ) t on true
-       where m.room_id = $1
-       order by m.created_at asc, m.id asc`,
-      [roomId],
+       where m.room_id = $1 and coalesce(m.room_seq, 0) > $2
+       order by m.room_seq asc, m.created_at asc, m.id asc`,
+      [roomId, afterSeq],
     );
     const renditions = await this.pool.query<{
       message_id: string;
@@ -504,6 +700,7 @@ export class PostgresRoomStore implements RoomStore {
       sourceLanguage: row.source_language as Language,
       sourceText: row.source_text,
       status: row.status,
+      roomSeq: Number(row.room_seq ?? 0),
       createdAt: new Date(row.created_at).getTime(),
       ...(row.duration_sec !== null ? { duration: row.duration_sec } : {}),
       hasAudio: row.has_audio,
@@ -514,13 +711,14 @@ export class PostgresRoomStore implements RoomStore {
 
   async getMessageAudio(
     messageId: string,
-  ): Promise<{ roomId: string; audio: Buffer; contentType: string } | null> {
+  ): Promise<{ roomId: string; roomSeq: number; audio: Buffer; contentType: string } | null> {
     const result = await this.pool.query<{
       room_id: string;
+      room_seq: string | number;
       audio: Buffer;
       audio_content_type: string | null;
     }>(
-      `select room_id, audio, audio_content_type
+      `select room_id, room_seq, audio, audio_content_type
        from messages
        where id = $1 and audio is not null`,
       [messageId],
@@ -531,6 +729,7 @@ export class PostgresRoomStore implements RoomStore {
     }
     return {
       roomId: row.room_id,
+      roomSeq: Number(row.room_seq ?? 0),
       audio: row.audio,
       contentType: row.audio_content_type ?? 'application/octet-stream',
     };
@@ -539,9 +738,13 @@ export class PostgresRoomStore implements RoomStore {
   async getRenditionAudio(
     messageId: string,
     language: Language,
-  ): Promise<{ roomId: string; audio: Buffer } | null> {
-    const result = await this.pool.query<{ room_id: string; audio: Buffer }>(
-      `select m.room_id as room_id, r.audio as audio
+  ): Promise<{ roomId: string; roomSeq: number; audio: Buffer } | null> {
+    const result = await this.pool.query<{
+      room_id: string;
+      room_seq: string | number;
+      audio: Buffer;
+    }>(
+      `select m.room_id as room_id, m.room_seq as room_seq, r.audio as audio
        from message_renditions r
        join messages m on m.id = r.message_id
        where r.message_id = $1 and r.language = $2 and r.audio is not null`,
@@ -551,7 +754,7 @@ export class PostgresRoomStore implements RoomStore {
     if (row === undefined) {
       return null;
     }
-    return { roomId: row.room_id, audio: row.audio };
+    return { roomId: row.room_id, roomSeq: Number(row.room_seq ?? 0), audio: row.audio };
   }
 
   async insertTask(input: NewTaskInput): Promise<StoredTask> {
@@ -639,18 +842,16 @@ export class PostgresRoomStore implements RoomStore {
       list.push({ memberId: r.member_id, accepted: r.accepted, done: r.done });
       byTask.set(r.task_id, list);
     }
-    return visible.map(
-      (row): TaskView => ({
-        id: row.id,
-        sourceMessageId: row.source_message_id ?? '',
-        createdBy: row.created_by,
-        action: row.action,
-        location: row.location,
-        headcount: row.headcount,
-        status: row.status,
-        responses: byTask.get(row.id) ?? [],
-      }),
-    );
+    return visible.map((row): TaskView => ({
+      id: row.id,
+      sourceMessageId: row.source_message_id ?? '',
+      createdBy: row.created_by,
+      action: row.action,
+      location: row.location,
+      headcount: row.headcount,
+      status: row.status,
+      responses: byTask.get(row.id) ?? [],
+    }));
   }
 
   async respondToTask(
@@ -770,11 +971,7 @@ export class PostgresRoomStore implements RoomStore {
     return mapSummary(row);
   }
 
-  async updateSummaryAudio(
-    summaryId: string,
-    audio: Buffer,
-    contentType: string,
-  ): Promise<void> {
+  async updateSummaryAudio(summaryId: string, audio: Buffer, contentType: string): Promise<void> {
     await this.pool.query(
       `update room_summaries
        set audio = $2, audio_content_type = $3, updated_at = now()
@@ -783,9 +980,7 @@ export class PostgresRoomStore implements RoomStore {
     );
   }
 
-  async getSummaryAudio(
-    summaryId: string,
-  ): Promise<{ audio: Buffer; contentType: string } | null> {
+  async getSummaryAudio(summaryId: string): Promise<{ audio: Buffer; contentType: string } | null> {
     const result = await this.pool.query<{
       audio: Buffer;
       audio_content_type: string | null;

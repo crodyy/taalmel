@@ -6,18 +6,22 @@ import {
   DuplicateMemberError,
   DuplicateRoomCodeError,
   type AuthenticatedMember,
+  type GuestJoinInput,
   type Language,
   type MemberProfileInput,
   type MemberProfilePatch,
   type MessageView,
+  type NewGuestInput,
   type NewMessageInput,
   type NewRenditionInput,
   type NewStoredMemberInput,
   type NewTaskInput,
   type RoomRecord,
   type RoomStore,
+  type StoredGuest,
   type StoredMember,
   type StoredMessage,
+  type StoredSocketCredential,
   type StoredSummary,
   type StoredTask,
   type TaskPatch,
@@ -48,6 +52,10 @@ export class MemoryRoomStore implements RoomStore {
     string,
     StoredSummary & { audio: Buffer | null; audioContentType: string | null }
   >();
+  private readonly guests = new Map<string, StoredGuest>();
+  private readonly guestTokenOwners = new Map<string, string>();
+  private readonly socketCredentials = new Map<string, StoredSocketCredential>();
+  private readonly roomSeqCounters = new Map<string, number>();
 
   private memberKey(roomId: string, memberId: string): string {
     return `${roomId}:${memberId}`;
@@ -81,6 +89,12 @@ export class MemoryRoomStore implements RoomStore {
     return null;
   }
 
+  async findRoomById(roomId: string): Promise<RoomRecord | null> {
+    await Promise.resolve();
+    const room = this.rooms.get(roomId);
+    return room === undefined ? null : { ...room };
+  }
+
   async findMember(roomId: string, memberId: string): Promise<StoredMember | null> {
     await Promise.resolve();
     const member = this.members.get(this.memberKey(roomId, memberId));
@@ -105,6 +119,9 @@ export class MemoryRoomStore implements RoomStore {
       joinedAt: now,
       updatedAt: now,
       leftAt: null,
+      guestId: null,
+      listeningLanguage: input.language,
+      historyAfterSeq: 0,
     };
     this.members.set(key, member);
     this.tokenOwners.set(input.sessionTokenHash, key);
@@ -182,6 +199,7 @@ export class MemoryRoomStore implements RoomStore {
       ...existing,
       name: input.name ?? existing.name,
       language: input.language ?? existing.language,
+      listeningLanguage: input.language ?? existing.listeningLanguage,
       role: input.role ?? existing.role,
       updatedAt: new Date().toISOString(),
     };
@@ -207,12 +225,125 @@ export class MemoryRoomStore implements RoomStore {
     return { ...updated };
   }
 
+  async insertGuest(input: NewGuestInput): Promise<StoredGuest> {
+    await Promise.resolve();
+    const now = new Date().toISOString();
+    const guest: StoredGuest = {
+      id: randomUUID(),
+      name: input.name,
+      role: input.role,
+      sessionTokenHash: input.sessionTokenHash,
+      expiresAt: input.expiresAt,
+      revokedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.guests.set(guest.id, guest);
+    this.guestTokenOwners.set(guest.sessionTokenHash, guest.id);
+    return { ...guest };
+  }
+
+  async findGuestByTokenHash(tokenHash: string): Promise<StoredGuest | null> {
+    await Promise.resolve();
+    const id = this.guestTokenOwners.get(tokenHash);
+    const guest = id === undefined ? undefined : this.guests.get(id);
+    return guest === undefined ? null : { ...guest };
+  }
+
+  async revokeGuest(guestId: string): Promise<void> {
+    await Promise.resolve();
+    const guest = this.guests.get(guestId);
+    if (guest !== undefined) {
+      this.guests.set(guestId, { ...guest, revokedAt: new Date().toISOString() });
+    }
+  }
+
+  async findMemberByGuest(guestId: string, roomId: string): Promise<StoredMember | null> {
+    await Promise.resolve();
+    const member = this.members.get(this.memberKey(roomId, guestId));
+    return member === undefined ? null : { ...member };
+  }
+
+  async findActiveMemberByGuest(guestId: string): Promise<StoredMember | null> {
+    await Promise.resolve();
+    for (const member of this.members.values()) {
+      if (member.guestId === guestId && member.leftAt === null) {
+        return { ...member };
+      }
+    }
+    return null;
+  }
+
+  async joinGuestRoom(input: GuestJoinInput): Promise<StoredMember> {
+    await Promise.resolve();
+    const now = new Date().toISOString();
+    for (const [key, member] of this.members) {
+      if (member.guestId === input.guestId && member.roomId !== input.roomId && member.leftAt === null) {
+        this.members.set(key, { ...member, leftAt: now, updatedAt: now });
+      }
+    }
+    const key = this.memberKey(input.roomId, input.guestId);
+    const existing = this.members.get(key);
+    if (existing !== undefined) {
+      const updated: StoredMember = {
+        ...existing,
+        name: input.name,
+        role: input.role,
+        language: input.language,
+        listeningLanguage: input.language,
+        historyAfterSeq: input.historyAfterSeq,
+        sessionTokenHash: input.sessionTokenHash,
+        guestId: input.guestId,
+        leftAt: null,
+        updatedAt: now,
+      };
+      this.members.set(key, updated);
+      this.tokenOwners.set(input.sessionTokenHash, key);
+      return { ...updated };
+    }
+    const member: StoredMember = {
+      roomId: input.roomId,
+      memberId: input.guestId,
+      name: input.name,
+      language: input.language,
+      role: input.role,
+      sessionTokenHash: input.sessionTokenHash,
+      joinedAt: now,
+      updatedAt: now,
+      leftAt: null,
+      guestId: input.guestId,
+      listeningLanguage: input.language,
+      historyAfterSeq: input.historyAfterSeq,
+    };
+    this.members.set(key, member);
+    this.tokenOwners.set(input.sessionTokenHash, key);
+    return { ...member };
+  }
+
+  async maxMessageSeq(roomId: string): Promise<number> {
+    await Promise.resolve();
+    return this.roomSeqCounters.get(roomId) ?? 0;
+  }
+
+  async insertSocketCredential(input: StoredSocketCredential): Promise<void> {
+    await Promise.resolve();
+    this.socketCredentials.set(input.tokenHash, { ...input });
+  }
+
+  async findSocketCredential(tokenHash: string): Promise<StoredSocketCredential | null> {
+    await Promise.resolve();
+    const found = this.socketCredentials.get(tokenHash);
+    return found === undefined ? null : { ...found };
+  }
+
   async insertMessage(input: NewMessageInput): Promise<StoredMessage> {
     await Promise.resolve();
     const existing = await this.findMessageByClientId(input.roomId, input.clientId);
     if (existing !== null) {
       return existing;
     }
+    const roomSeq = (this.roomSeqCounters.get(input.roomId) ?? 0) + 1;
+    this.roomSeqCounters.set(input.roomId, roomSeq);
     const message: StoredMessage = {
       id: randomUUID(),
       roomId: input.roomId,
@@ -221,6 +352,7 @@ export class MemoryRoomStore implements RoomStore {
       sourceLanguage: input.sourceLanguage,
       sourceText: input.sourceText,
       status: 'sent',
+      roomSeq,
       audio: input.audio,
       audioContentType: input.audioContentType,
       durationSeconds: input.durationSeconds,
@@ -249,17 +381,18 @@ export class MemoryRoomStore implements RoomStore {
     }
   }
 
-  async listMessages(roomId: string): Promise<MessageView[]> {
+  async listMessages(roomId: string, afterSeq = 0): Promise<MessageView[]> {
     await Promise.resolve();
     return [...this.messages.values()]
-      .filter((m) => m.roomId === roomId)
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .filter((m) => m.roomId === roomId && m.roomSeq > afterSeq)
+      .sort((a, b) => a.roomSeq - b.roomSeq)
       .map((m) => ({
         id: m.id,
         senderId: m.senderId,
         sourceLanguage: m.sourceLanguage,
         sourceText: m.sourceText,
         status: m.status,
+        roomSeq: m.roomSeq,
         createdAt: new Date(m.createdAt).getTime(),
         ...(m.durationSeconds !== null ? { duration: m.durationSeconds } : {}),
         hasAudio: m.audio !== null,
@@ -273,7 +406,7 @@ export class MemoryRoomStore implements RoomStore {
 
   async getMessageAudio(
     messageId: string,
-  ): Promise<{ roomId: string; audio: Buffer; contentType: string } | null> {
+  ): Promise<{ roomId: string; roomSeq: number; audio: Buffer; contentType: string } | null> {
     await Promise.resolve();
     const m = this.messages.get(messageId);
     if (m === undefined || m.audio === null) {
@@ -281,6 +414,7 @@ export class MemoryRoomStore implements RoomStore {
     }
     return {
       roomId: m.roomId,
+      roomSeq: m.roomSeq,
       audio: m.audio,
       contentType: m.audioContentType ?? 'application/octet-stream',
     };
@@ -289,14 +423,14 @@ export class MemoryRoomStore implements RoomStore {
   async getRenditionAudio(
     messageId: string,
     language: Language,
-  ): Promise<{ roomId: string; audio: Buffer } | null> {
+  ): Promise<{ roomId: string; roomSeq: number; audio: Buffer } | null> {
     await Promise.resolve();
     const m = this.messages.get(messageId);
     const r = (this.renditions.get(messageId) ?? []).find((x) => x.language === language);
     if (m === undefined || r === undefined || r.audio === null) {
       return null;
     }
-    return { roomId: m.roomId, audio: r.audio };
+    return { roomId: m.roomId, roomSeq: m.roomSeq, audio: r.audio };
   }
 
   async insertTask(input: NewTaskInput): Promise<StoredTask> {

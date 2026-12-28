@@ -38,6 +38,19 @@ export const joinRoomBodySchema = z
   })
   .strict();
 
+export const createGuestSessionBodySchema = z
+  .object({
+    name: memberNameSchema,
+    role: roleSchema,
+  })
+  .strict();
+
+export const guestJoinBodySchema = z
+  .object({
+    language: languageSchema,
+  })
+  .strict();
+
 export const updateMemberBodySchema = z
   .object({
     name: memberNameSchema.optional(),
@@ -84,7 +97,7 @@ export const updateTaskBodySchema = z
     action: z.string().trim().min(1).max(120).optional(),
     location: z.string().trim().max(120).optional(),
     headcount: z.coerce.number().int().min(1).max(50).optional(),
-    status: z.enum(['published', 'closed', 'cancelled']),
+    status: z.enum(['draft', 'published', 'closed', 'cancelled']),
   })
   .strict()
   .refine((body) => Object.values(body).some((v) => v !== undefined), {

@@ -31,17 +31,21 @@ import {
   type Member,
   type MemberProfileInput,
   type MemberProfilePatch,
+  type MessageView,
   type RoomPreview,
   type RoomRecord,
   type TaskPatch,
   type TaskView,
   type RoomState,
   type RoomStore,
+  type StoredGuest,
   type StoredMember,
   type StoredSummary,
 } from './types.js';
 
 const MAX_ROOM_CODE_ATTEMPTS = 8;
+const GUEST_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const SOCKET_CREDENTIAL_TTL_MS = 5 * 60 * 1000;
 
 function toFrontendLanguage(code: string | null, fallback: Language): Language {
   if (code === null) {
@@ -73,6 +77,7 @@ export interface JoinMemberResult {
   token: string | null;
   state: RoomState;
   joined: boolean;
+  switchedFrom?: { code: string; state: RoomState };
 }
 
 export interface UpdateMemberResult {
@@ -92,6 +97,12 @@ export interface SocketSession {
   roomId: string;
   roomCode: string;
   memberId: string;
+  historyAfterSeq: number;
+}
+
+export interface GuestSessionResult {
+  token: string;
+  guest: StoredGuest;
 }
 
 export class RoomService {
@@ -144,6 +155,146 @@ export class RoomService {
     const member = await this.requireSession(room, token);
 
     return this.buildState(room, member.memberId);
+  }
+
+  async createGuestSession(input: {
+    name: string;
+    role: Member['role'];
+  }): Promise<GuestSessionResult> {
+    const token = this.generateToken();
+    const expiresAt = new Date(this.now() + GUEST_SESSION_TTL_MS).toISOString();
+    const guest = await this.store.insertGuest({
+      name: input.name,
+      role: input.role,
+      sessionTokenHash: hashSessionToken(token),
+      expiresAt,
+    });
+    return { token, guest };
+  }
+
+  async resolveGuestSession(token: string | null): Promise<StoredGuest> {
+    if (token === null || token.trim() === '') {
+      throw new AppError(401, 'GUEST_SESSION_REQUIRED', 'A valid guest session is required');
+    }
+    const guest = await this.store.findGuestByTokenHash(hashSessionToken(token));
+    if (
+      guest === null ||
+      guest.revokedAt !== null ||
+      new Date(guest.expiresAt).getTime() <= this.now()
+    ) {
+      throw new AppError(401, 'GUEST_SESSION_REQUIRED', 'A valid guest session is required');
+    }
+    return guest;
+  }
+
+  async getGuestSession(
+    token: string | null,
+  ): Promise<{ guest: StoredGuest; activeMembership: StoredMember | null }> {
+    const guest = await this.resolveGuestSession(token);
+    const activeMembership = await this.store.findActiveMemberByGuest(guest.id);
+    return { guest, activeMembership };
+  }
+
+  async revokeGuestSession(token: string | null): Promise<void> {
+    const guest = await this.resolveGuestSession(token);
+    const active = await this.store.findActiveMemberByGuest(guest.id);
+    if (active !== null) {
+      await this.store.markMemberLeft(active.roomId, active.memberId);
+    }
+    await this.store.revokeGuest(guest.id);
+  }
+
+  async joinRoomAsGuest(
+    code: string,
+    guest: StoredGuest,
+    language: Language,
+  ): Promise<JoinMemberResult> {
+    const room = await this.requireRoom(code);
+    const existing = await this.store.findMemberByGuest(guest.id, room.id);
+
+    if (existing !== null && existing.leftAt === null) {
+      if (existing.listeningLanguage !== language) {
+        throw new AppError(409, 'LANGUAGE_LOCKED', 'Listening language is locked for this meeting');
+      }
+      // Idempotent reconnect: rotate the room bearer token, keep boundary/language.
+      const rotatedToken = this.generateToken();
+      const member = await this.store.joinGuestRoom({
+        guestId: guest.id,
+        roomId: room.id,
+        name: guest.name,
+        role: guest.role,
+        language,
+        historyAfterSeq: existing.historyAfterSeq,
+        sessionTokenHash: hashSessionToken(rotatedToken),
+      });
+      return {
+        room,
+        member: toMember(member),
+        token: rotatedToken,
+        state: await this.buildState(room, member.memberId),
+        joined: false,
+      };
+    }
+
+    const previous = await this.store.findActiveMemberByGuest(guest.id);
+    const switchedFrom =
+      previous !== null && previous.roomId !== room.id
+        ? await (async () => {
+            const oldRoom = await this.store.findRoomById(previous.roomId);
+            return oldRoom === null
+              ? undefined
+              : { code: oldRoom.code, state: await this.buildState(oldRoom, previous.memberId) };
+          })()
+        : undefined;
+
+    const rawToken = this.generateToken();
+    const member = await this.store.joinGuestRoom({
+      guestId: guest.id,
+      roomId: room.id,
+      name: guest.name,
+      role: guest.role,
+      language,
+      historyAfterSeq: await this.store.maxMessageSeq(room.id),
+      sessionTokenHash: hashSessionToken(rawToken),
+    });
+
+    return {
+      room,
+      member: toMember(member),
+      token: rawToken,
+      state: await this.buildState(room, member.memberId),
+      joined: true,
+      ...(switchedFrom !== undefined ? { switchedFrom } : {}),
+    };
+  }
+
+  async issueSocketCredential(
+    code: string,
+    guestToken: string | null,
+    bearerToken: string | null,
+  ): Promise<{ token: string; expiresAt: string }> {
+    const room = await this.requireRoom(code);
+    let member: StoredMember;
+    if (guestToken !== null && guestToken.trim() !== '') {
+      const guest = await this.resolveGuestSession(guestToken);
+      const found = await this.store.findMemberByGuest(guest.id, room.id);
+      if (found === null || found.leftAt !== null) {
+        throw new AppError(403, 'FORBIDDEN', 'Guest is not an active member of this room');
+      }
+      member = found;
+    } else {
+      member = await this.requireSession(room, bearerToken);
+    }
+
+    const token = this.generateToken();
+    const expiresAt = new Date(this.now() + SOCKET_CREDENTIAL_TTL_MS).toISOString();
+    await this.store.insertSocketCredential({
+      tokenHash: hashSessionToken(token),
+      roomId: room.id,
+      memberId: member.memberId,
+      expiresAt,
+    });
+    return { token, expiresAt };
   }
 
   async joinRoom(
@@ -232,6 +383,14 @@ export class RoomService {
       throw new AppError(403, 'FORBIDDEN', 'You can only update your own membership');
     }
 
+    if (
+      session.guestId !== null &&
+      patch.language !== undefined &&
+      patch.language !== session.listeningLanguage
+    ) {
+      throw new AppError(409, 'LANGUAGE_LOCKED', 'Listening language is locked for this meeting');
+    }
+
     const input: MemberProfilePatch & { roomId: string; memberId: string } = {
       roomId: room.id,
       memberId,
@@ -286,7 +445,29 @@ export class RoomService {
       throw new AppError(401, 'UNAUTHENTICATED', 'A valid member session is required');
     }
 
-    const authenticated = await this.store.findActiveMemberByTokenHash(hashSessionToken(token));
+    const tokenHash = hashSessionToken(token);
+
+    // Short-lived room-scoped credential issued after guest validation.
+    const credential = await this.store.findSocketCredential(tokenHash);
+    if (credential !== null && new Date(credential.expiresAt).getTime() > this.now()) {
+      const member = await this.store.findMember(credential.roomId, credential.memberId);
+      if (member !== null && member.leftAt === null) {
+        const socketRoom = await this.store.findRoomById(credential.roomId);
+        if (socketRoom !== null) {
+          return {
+            room: socketRoom,
+            session: {
+              roomId: socketRoom.id,
+              roomCode: socketRoom.code,
+              memberId: member.memberId,
+              historyAfterSeq: member.historyAfterSeq,
+            },
+          };
+        }
+      }
+    }
+
+    const authenticated = await this.store.findActiveMemberByTokenHash(tokenHash);
 
     if (authenticated === null) {
       throw new AppError(401, 'UNAUTHENTICATED', 'A valid member session is required');
@@ -298,6 +479,7 @@ export class RoomService {
         roomId: authenticated.room.id,
         roomCode: authenticated.room.code,
         memberId: authenticated.member.memberId,
+        historyAfterSeq: authenticated.member.historyAfterSeq,
       },
     };
   }
@@ -359,10 +541,7 @@ export class RoomService {
    * Authenticate a bearer token for a room and return the active member.
    * Reuses the existing session validation logic without building full room state.
    */
-  async authenticateRoomMember(
-    code: string,
-    token: string | null,
-  ): Promise<StoredMember> {
+  async authenticateRoomMember(code: string, token: string | null): Promise<StoredMember> {
     const room = await this.requireRoom(code);
     return this.requireSession(room, token);
   }
@@ -377,7 +556,12 @@ export class RoomService {
     code: string,
     token: string | null,
     input: SendMessageInput,
-  ): Promise<{ roomCode: string; state: RoomState; broadcastState: RoomState; duplicate: boolean }> {
+  ): Promise<{
+    roomCode: string;
+    state: RoomState;
+    broadcastState: RoomState;
+    duplicate: boolean;
+  }> {
     const room = await this.requireRoom(code);
     const member = await this.requireSession(room, token);
 
@@ -494,9 +678,9 @@ export class RoomService {
     messageId: string,
   ): Promise<{ audio: Buffer; contentType: string }> {
     const room = await this.requireRoom(code);
-    await this.requireSession(room, token);
+    const member = await this.requireSession(room, token);
     const found = await this.store.getMessageAudio(messageId);
-    if (found === null || found.roomId !== room.id) {
+    if (found === null || found.roomId !== room.id || found.roomSeq <= member.historyAfterSeq) {
       throw new AppError(404, 'MESSAGE_NOT_FOUND', 'Message audio not found');
     }
     return { audio: found.audio, contentType: found.contentType };
@@ -509,9 +693,16 @@ export class RoomService {
     language: Language,
   ): Promise<Buffer> {
     const room = await this.requireRoom(code);
-    await this.requireSession(room, token);
+    const member = await this.requireSession(room, token);
+    if (language !== member.listeningLanguage) {
+      throw new AppError(
+        403,
+        'LANGUAGE_LOCKED',
+        'Rendition language does not match your listening language',
+      );
+    }
     const found = await this.store.getRenditionAudio(messageId, language);
-    if (found === null || found.roomId !== room.id) {
+    if (found === null || found.roomId !== room.id || found.roomSeq <= member.historyAfterSeq) {
       throw new AppError(404, 'MESSAGE_NOT_FOUND', 'Rendition audio not found');
     }
     return found.audio;
@@ -542,7 +733,7 @@ export class RoomService {
 
     const cached = await this.store.findSummary(room.id, targetLanguage, windowMinutes);
     if (cached !== null && cached.fingerprint === fingerprint) {
-      return this.toSummaryResponse(cached, true);
+      return this.filterSummaryForViewer(this.toSummaryResponse(cached, true), member, messages);
     }
 
     const generated = await generateSummaryText({
@@ -564,7 +755,31 @@ export class RoomService {
       sourceMessageCount: generated.sourceMessageCount,
     });
 
-    return this.toSummaryResponse(stored, false);
+    return this.filterSummaryForViewer(this.toSummaryResponse(stored, false), member, messages);
+  }
+
+  /**
+   * Response-only filter: the shared cached summary keeps every source id so
+   * other eligible viewers can reuse it; this viewer's copy only references
+   * messages after their join-time boundary.
+   */
+  private filterSummaryForViewer(
+    response: RoomSummaryResponse,
+    member: StoredMember,
+    messages: MessageView[],
+  ): RoomSummaryResponse {
+    if (member.historyAfterSeq <= 0) {
+      return response;
+    }
+    const seqById = new Map(messages.map((m) => [m.id, m.roomSeq ?? 0]));
+    const sourceMessageIds = response.sourceMessageIds.filter(
+      (id) => (seqById.get(id) ?? 0) > member.historyAfterSeq,
+    );
+    return {
+      ...response,
+      sourceMessageIds,
+      sourceMessageCount: sourceMessageIds.length,
+    };
   }
 
   async getSummaryAudio(
@@ -608,10 +823,7 @@ export class RoomService {
     return { audio: synthesized.audio, contentType: synthesized.contentType };
   }
 
-  private toSummaryResponse(
-    summary: StoredSummary,
-    cached: boolean,
-  ): RoomSummaryResponse {
+  private toSummaryResponse(summary: StoredSummary, cached: boolean): RoomSummaryResponse {
     return {
       summaryId: summary.id,
       language: summary.language,
@@ -653,7 +865,11 @@ export class RoomService {
     if (input.sourceMessageId !== undefined) {
       const messages = await this.store.listMessages(room.id);
       if (!messages.some((m) => m.id === input.sourceMessageId)) {
-        throw new AppError(400, 'SOURCE_MESSAGE_NOT_FOUND', 'Source message does not belong to this room');
+        throw new AppError(
+          400,
+          'SOURCE_MESSAGE_NOT_FOUND',
+          'Source message does not belong to this room',
+        );
       }
     }
     const task = await this.store.insertTask({
@@ -687,11 +903,15 @@ export class RoomService {
     }
     if (patch.status !== undefined) {
       const allowed: Record<string, string[]> = {
-        draft: ['published', 'cancelled'],
+        draft: ['draft', 'published', 'cancelled'],
         published: ['closed', 'cancelled'],
       };
       if (!(allowed[task.status] ?? []).includes(patch.status)) {
-        throw new AppError(409, 'INVALID_TASK_TRANSITION', `Cannot move a ${task.status} task to ${patch.status}`);
+        throw new AppError(
+          409,
+          'INVALID_TASK_TRANSITION',
+          `Cannot move a ${task.status} task to ${patch.status}`,
+        );
       }
     }
     await this.store.updateTask(taskId, patch);
@@ -721,9 +941,14 @@ export class RoomService {
     room: RoomRecord,
     viewerMemberId: string | null = null,
   ): Promise<RoomState> {
+    let afterSeq = 0;
+    if (viewerMemberId !== null) {
+      const viewer = await this.store.findMember(room.id, viewerMemberId);
+      afterSeq = viewer?.historyAfterSeq ?? 0;
+    }
     const [members, messages, tasks] = await Promise.all([
       this.store.listActiveMembers(room.id),
-      this.store.listMessages(room.id),
+      this.store.listMessages(room.id, afterSeq),
       this.store.listTasks(room.id, viewerMemberId),
     ]);
 
@@ -736,4 +961,3 @@ export class RoomService {
     };
   }
 }
-
