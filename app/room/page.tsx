@@ -13,7 +13,7 @@ import {
   summaryLines,
   summaryUiReducer,
 } from '@/lib/summary';
-import { clearSession, loadSession } from '@/lib/profile';
+import { clearSession, loadAvatarVariant, loadSession } from '@/lib/profile';
 import { transport, type ConnectionStatus } from '@/lib/transport';
 import { PlaybackQueue, playbackKey } from '@/lib/playback';
 import { ApiError, apiErrorMessage } from '@/lib/api';
@@ -81,6 +81,7 @@ function RoomInner() {
     { key: string; language: Language; messageId: string }[]
   >([]);
   const [audioEnabled, setAudioEnabled] = useState(() => readFlag('taalmel:audioEnabled'));
+  const [meAvatarVariant] = useState(() => loadAvatarVariant());
   const [muted, setMuted] = useState(() => readFlag('taalmel:muted'));
   const [playingKey, setPlayingKey] = useState<string | null>(null);
   const [recapPref, setRecapPref] = useState<'en' | 'self'>(() => readRecapPref());
@@ -552,7 +553,11 @@ function RoomInner() {
                 boxShadow: speaking ? '0 0 0 3px var(--accent)' : undefined,
               }}
             >
-              <CharacterAvatar kind={m.language} size={42} />
+              <CharacterAvatar
+                kind={m.language}
+                variant={m.id === me.id ? meAvatarVariant : 'other'}
+                size={42}
+              />
             </span>
             <span className="who">
               <strong>
@@ -824,6 +829,7 @@ function RoomInner() {
                 onCreateTask={createTaskFrom}
                 resolveAudioUrl={(msg, kind) => transport.fetchAudioUrl(code, msg.id, kind)}
                 isPlaying={playingKey === playbackKey(code, m.id, me.language)}
+                meAvatarVariant={meAvatarVariant}
                 onManualPlayStart={() => queueRef.current?.pause()}
                 onManualPlayEnd={() => queueRef.current?.resume()}
               />

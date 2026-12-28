@@ -17,6 +17,26 @@ import { translateText } from './services/translation.js';
 import { synthesizeSpeech } from './services/synthesis.js';
 import { extractTaskDraft } from './services/task-extraction.js';
 import { sarvamNotConfigured } from './errors.js';
+import { GUEST_COOKIE_NAME, parseCookieHeader } from '../rooms/session.js';
+import { ttsSpeakerFor } from './speakers.js';
+import { voicePreviewBodySchema } from './schemas.js';
+import type { Language } from '../rooms/types.js';
+
+// Fixed short sample per language for the Profile voice preview (same lines
+// the client used with device speech synthesis before server preview).
+const VOICE_PREVIEW_SAMPLES: Record<Language, string> = {
+  hi: 'नमस्ते, Taalmel में आपका स्वागत है',
+  bn: 'নমস্কার, Taalmel-এ স্বাগতম',
+  ta: 'வணக்கம், Taalmel-க்கு வரவேற்கிறோம்',
+  te: 'నమస్కారం, Taalmel కు స్వాగతం',
+  mr: 'नमस्कार, Taalmel मध्ये स्वागत आहे',
+  gu: 'નમસ્કાર, Taalmel માં સ્વાગત છે',
+  kn: 'ನಮಸ್ಕಾರ, Taalmel ಗೆ ಸ್ವಾಗತ',
+  ml: 'നമസ്കാരം, Taalmel-ലേക്ക് സ്വാഗതം',
+  pa: 'ਸਤਿ ਸ੍ਰੀ ਅਕਾਲ, Taalmel ਵਿੱਚ ਸਵਾਗਤ ਹੈ',
+  or: 'ନମସ୍କାର, Taalmel କୁ ସ୍ୱାଗତ',
+  en: 'Welcome to Taalmel',
+};
 
 export interface AiRoutesOptions {
   roomService: RoomService;
@@ -38,6 +58,32 @@ export const aiRoutes: FastifyPluginCallback<AiRoutesOptions> = (
       throw sarvamNotConfigured();
     }
   }
+
+  // Guest-cookie-authenticated Sarvam voice preview for Profile settings.
+  // Speaker is derived server-side from language + preset (verified matrix).
+  app.post('/guest-sessions/voice-preview', async (request, reply) => {
+    const startedAt = Date.now();
+    const guestToken = parseCookieHeader(request.headers.cookie, GUEST_COOKIE_NAME);
+    await roomService.getGuestSession(guestToken);
+    if (!sarvamClient || !sarvamConfig.isConfigured) {
+      throw sarvamNotConfigured();
+    }
+    const body = parseInput(voicePreviewBodySchema, request.body);
+    const result = await synthesizeSpeech(sarvamClient, {
+      text: VOICE_PREVIEW_SAMPLES[body.language],
+      languageCode: body.language,
+      speaker: ttsSpeakerFor(body.language, body.voicePreset),
+    });
+    request.log.info({
+      operation: 'voice-preview',
+      model: 'bulbul:v4-flash',
+      language: body.language,
+      voicePreset: body.voicePreset,
+      requestId: result.providerRequestId,
+      elapsedMs: Date.now() - startedAt,
+    });
+    return reply.type('audio/wav').send(result.audio);
+  });
 
   app.post(
     '/rooms/:code/ai/transcribe',

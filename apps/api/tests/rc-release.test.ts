@@ -186,4 +186,43 @@ describe('release candidate: server roles, voice preset, recap toggle', () => {
       await app.close();
     }
   });
+
+  it('voice preview requires a guest session and uses the verified preset speaker', async () => {
+    const speakers: string[] = [];
+    const mock = createMockSarvamClient({
+      convert: vi.fn(async (request: { speaker: string }) => {
+        speakers.push(request.speaker);
+        return {
+          audios: [Buffer.from('RIFF-test-wav').toString('base64')],
+          request_id: 'req_convert',
+        };
+      }),
+    });
+    const { app, service } = createTestContext(
+      { SARVAM_API_KEY: 'test-key' },
+      { sarvamClient: mock.client },
+    );
+    try {
+      const unauthenticated = await app.inject({
+        method: 'POST',
+        url: '/api/v1/guest-sessions/voice-preview',
+        payload: { language: 'te', voicePreset: 'female' },
+      });
+      expect(unauthenticated.statusCode).toBe(401);
+
+      const { token } = await service.createGuestSession({ name: 'Previewer', role: 'volunteer' });
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/v1/guest-sessions/voice-preview',
+        headers: { cookie: `tm_guest=${token}` },
+        payload: { language: 'te', voicePreset: 'female' },
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.headers['content-type']).toContain('audio/wav');
+      expect(response.rawPayload.toString()).toBe('RIFF-test-wav');
+      expect(speakers).toEqual(['kavitha_te_conversation']);
+    } finally {
+      await app.close();
+    }
+  });
 });

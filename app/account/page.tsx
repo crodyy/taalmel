@@ -4,17 +4,20 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { LANGUAGES, type Language, type Member, type Role } from "@/lib/types";
 import {
+  loadAvatarVariant,
   loadProfile,
   loadRecapLanguage,
   loadVoicePreset,
+  saveAvatarVariant,
   saveProfile,
   saveRecapLanguage,
   saveVoicePreset,
   uid,
+  type AvatarVariant,
   type RecapLanguage,
   type VoicePreset,
 } from "@/lib/profile";
-import { fetchGuestSessionMe } from "@/lib/api";
+import { fetchGuestSessionMe, previewVoiceAudio } from "@/lib/api";
 import { transport } from "@/lib/transport";
 import { speak } from "@/components/MessageItem";
 import { CharacterAvatar, MicIcon, VolumeIcon } from "@/components/Icons";
@@ -53,6 +56,7 @@ export default function AccountPage() {
   const [guestId, setGuestId] = useState<string | null>(null);
   const [voicePreset, setVoicePreset] = useState<VoicePreset | null>(null);
   const [voiceStatus, setVoiceStatus] = useState("");
+  const [avatarVariant, setAvatarVariant] = useState<AvatarVariant>("other");
   const [recapLanguage, setRecapLanguage] = useState<RecapLanguage>("self");
 
   useEffect(() => {
@@ -64,6 +68,7 @@ export default function AccountPage() {
       setId(uid());
     }
     setVoicePreset(loadVoicePreset());
+    setAvatarVariant(loadAvatarVariant());
     setRecapLanguage(loadRecapLanguage());
 
     let active = true;
@@ -109,24 +114,42 @@ export default function AccountPage() {
       const self =
         state.members.find((m) => m.id === selfId) ??
         state.members.find((m) => m.id === loadProfile()?.id);
-      if (self) {
-        await transport.updateMember(activeRoomCode, { ...self, voicePreset } as Member);
+      if (!self) {
+        // Do not claim a room save that did not happen.
+        setVoiceStatus(
+          "Saved on this device only — you were not found in the active room, so the room was not updated. Tap the voice again to retry.",
+        );
+        return;
       }
+      await transport.updateMember(activeRoomCode, { ...self, voicePreset: preset } as Member);
       setVoiceStatus("Voice saved for this room.");
     } catch {
-      setVoiceStatus("Saved on this device. It will apply in the room when the connection updates.");
+      setVoiceStatus(
+        "Saved on this device only — the room update failed. Tap the voice again to retry.",
+      );
     }
   };
 
-  const previewVoice = () => {
+  const selectAvatar = (variant: AvatarVariant) => {
+    setAvatarVariant(variant);
+    saveAvatarVariant(variant);
+  };
+
+  const previewVoice = async () => {
+    if (voicePreset === null) {
+      setVoiceStatus("Choose Male voice or Female voice first, then preview it.");
+      return;
+    }
+    setVoiceStatus("Loading Sarvam voice preview…");
     try {
-      const utterance = new SpeechSynthesisUtterance(
-        "Hello, this is a preview of your translated voice.",
-      );
-      window.speechSynthesis.cancel();
-      window.speechSynthesis.speak(utterance);
+      const blob = await previewVoiceAudio(language, voicePreset);
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      audio.onended = () => URL.revokeObjectURL(url);
+      await audio.play();
+      setVoiceStatus("");
     } catch {
-      setVoiceStatus("Voice preview is not available in this browser.");
+      setVoiceStatus("Sarvam voice preview is unavailable right now. Your voice choice is still saved.");
     }
   };
 
@@ -199,9 +222,27 @@ export default function AccountPage() {
         </form>
 
         <div className="acct__preview">
-          <CharacterAvatar kind={language} size={170} />
+          <CharacterAvatar kind={language} variant={avatarVariant} size={170} />
           <p className="acct__script">{selected.script}</p>
           <p className="muted" style={{ marginTop: 0 }}>Your character for {selected.name}</p>
+          <div className="row" role="group" aria-label="Avatar" style={{ marginTop: 8 }}>
+            {(["female", "male", "other"] as const).map((variant) => (
+              <button
+                key={variant}
+                type="button"
+                className={`btn btn--small ${avatarVariant === variant ? "btn--primary" : "btn--ghost"}`}
+                aria-pressed={avatarVariant === variant}
+                aria-label={`Avatar: ${variant}`}
+                onClick={() => selectAvatar(variant)}
+              >
+                <CharacterAvatar kind={language} variant={variant} size={28} />{" "}
+                {variant === "other" ? "Other" : variant === "female" ? "Female" : "Male"}
+              </button>
+            ))}
+          </div>
+          <p className="muted" style={{ marginTop: 4 }}>
+            Your avatar is separate from your translated voice.
+          </p>
         </div>
       </div>
 
@@ -236,7 +277,7 @@ export default function AccountPage() {
           </p>
         )}
         <div className="row">
-          <button type="button" className="btn" onClick={previewVoice}>
+          <button type="button" className="btn" onClick={() => void previewVoice()}>
             <VolumeIcon width={16} height={16} /> Preview voice
           </button>
         </div>

@@ -23,6 +23,14 @@ export const synthesizeBodySchema = z
   })
   .strict();
 
+/** Guest voice-preview request body (speaker derived server-side). */
+export const voicePreviewBodySchema = z
+  .object({
+    language: z.enum(['hi', 'bn', 'ta', 'te', 'mr', 'gu', 'kn', 'ml', 'pa', 'or', 'en']),
+    voicePreset: z.enum(['male', 'female']),
+  })
+  .strict();
+
 /** Task draft request body. */
 export const taskDraftBodySchema = z
   .object({

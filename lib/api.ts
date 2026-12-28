@@ -375,3 +375,23 @@ export async function fetchAudioBlob(
   await sendAndParseError(response);
   return response.blob();
 }
+
+/** Sarvam voice preview audio for the guest's selected preset (guest cookie auth). */
+export async function previewVoiceAudio(
+  language: Language,
+  voicePreset: 'male' | 'female',
+): Promise<Blob> {
+  let response: Response;
+  try {
+    response = await fetch(`${httpBaseUrl()}/api/v1/guest-sessions/voice-preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ language, voicePreset }),
+    });
+  } catch {
+    throw new ApiError(0, 'NETWORK_ERROR', 'Unable to reach the server. Check your connection and try again.');
+  }
+  await sendAndParseError(response);
+  return response.blob();
+}

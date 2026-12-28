@@ -3,7 +3,7 @@
 import { useState } from "react";
 import type { Language, Member, Message } from "@/lib/types";
 import { LANGUAGE_NAMES } from "@/lib/types";
-import { CharacterAvatar, PlayIcon } from "@/components/Icons";
+import { CharacterAvatar, PlayIcon, type AvatarVariant } from "@/components/Icons";
 
 const LOCALES: Record<string, string> = {
   hi: "hi-IN", bn: "bn-IN", ta: "ta-IN", te: "te-IN", mr: "mr-IN", gu: "gu-IN",
@@ -53,9 +53,11 @@ interface Props {
   onManualPlayStart?: () => void;
   /** Manual playback ended (autoplay queue may resume). */
   onManualPlayEnd?: () => void;
+  /** Current user's own avatar variant (device-local, default "other"). */
+  meAvatarVariant?: AvatarVariant;
 }
 
-export default function MessageItem({ message, members, me, onCreateTask, resolveAudioUrl, isPlaying, playingLabel, onManualPlayStart, onManualPlayEnd }: Props) {
+export default function MessageItem({ message, members, me, onCreateTask, resolveAudioUrl, isPlaying, playingLabel, onManualPlayStart, onManualPlayEnd, meAvatarVariant }: Props) {
   const [playing, setPlaying] = useState<"mine" | "original" | null>(null);
   const sender = members.find((m) => m.id === message.senderId);
   const own = message.senderId === me.id;
@@ -102,7 +104,11 @@ export default function MessageItem({ message, members, me, onCreateTask, resolv
 
   return (
     <div className="message-row">
-      <CharacterAvatar kind={message.sourceLanguage} size={46} />
+      <CharacterAvatar
+        kind={sender?.language ?? message.sourceLanguage}
+        variant={message.senderId === me.id ? (meAvatarVariant ?? "other") : "other"}
+        size={46}
+      />
       <article className={`message ${own ? "message--own" : ""}`}>
         <header className="message__head">
           <span className="muted">

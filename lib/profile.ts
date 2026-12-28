@@ -80,9 +80,11 @@ export function rememberRoom(code: string, name: string) {
 
 export type VoicePreset = 'male' | 'female';
 export type RecapLanguage = 'en' | 'self';
+export type AvatarVariant = 'female' | 'male' | 'other';
 
 const VOICE_PRESET_KEY = 'taalmel:voicePreset';
 const RECAP_LANGUAGE_KEY = 'taalmel:recapLanguage';
+const AVATAR_VARIANT_KEY = 'taalmel:avatarVariant';
 
 export function loadVoicePreset(): VoicePreset | null {
   try {
@@ -107,5 +109,18 @@ export function loadRecapLanguage(): RecapLanguage {
 
 export function saveRecapLanguage(value: RecapLanguage) {
   localStorage.setItem(RECAP_LANGUAGE_KEY, value);
+}
+
+export function loadAvatarVariant(): AvatarVariant {
+  try {
+    const raw = localStorage.getItem(AVATAR_VARIANT_KEY);
+    return raw === 'male' || raw === 'female' ? raw : 'other';
+  } catch {
+    return 'other';
+  }
+}
+
+export function saveAvatarVariant(value: AvatarVariant) {
+  localStorage.setItem(AVATAR_VARIANT_KEY, value);
 }
 
