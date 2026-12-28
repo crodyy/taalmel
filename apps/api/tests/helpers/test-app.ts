@@ -451,11 +451,18 @@ export class MemoryRoomStore implements RoomStore {
     for (const m of sorted) {
       if (claimed.length >= limit) break;
       const createdMs = new Date(m.createdAt).getTime();
-      const eligible =
+      const renditionRows = this.renditions.get(m.id) ?? [];
+      const hasUnfinished = renditionRows.some(
+        (r) => r.status === 'pending' || r.status === 'translating' || r.status === 'synthesizing',
+      );
+      const resumeReady = m.status === 'ready' && hasUnfinished;
+      const transcriptionPath =
         (m.status === 'pending' || (m.status === 'transcribing' && createdMs < staleBefore)) &&
         m.attempts < 3;
-      if (!eligible) continue;
-      const updated: StoredMessage = { ...m, status: 'transcribing', attempts: m.attempts + 1 };
+      if (!resumeReady && !transcriptionPath) continue;
+      const updated: StoredMessage = resumeReady
+        ? { ...m }
+        : { ...m, status: 'transcribing', attempts: m.attempts + 1 };
       this.messages.set(m.id, updated);
       claimed.push({ ...updated });
     }

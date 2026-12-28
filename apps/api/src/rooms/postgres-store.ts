@@ -747,11 +747,16 @@ export class PostgresRoomStore implements RoomStore {
   async claimPendingMessages(limit: number): Promise<StoredMessage[]> {
     const result = await this.pool.query<MessageRow>(
       `update messages m
-       set status = 'transcribing', attempts = m.attempts + 1
+       set status = case when m.status = 'ready' then 'ready' else 'transcribing' end,
+           attempts = case when m.status = 'ready' then m.attempts else m.attempts + 1 end
        where m.id in (
          select id from messages
-         where (status = 'pending' or (status = 'transcribing' and created_at < now() - interval '60 seconds'))
-           and attempts < 3
+         where ((status = 'pending' or (status = 'transcribing' and created_at < now() - interval '60 seconds'))
+                and attempts < 3)
+            or (status = 'ready' and exists (
+                  select 1 from message_renditions r
+                  where r.message_id = messages.id
+                    and r.status in ('pending', 'translating', 'synthesizing')))
          order by created_at asc
          limit $1
          for update skip locked

@@ -963,34 +963,41 @@ export class RoomService {
       }
       let sourceLanguage: Language = msg.sourceLanguage;
       let sourceText = msg.sourceText;
-      try {
-        if (this.sarvamClient === null || msg.audio === null) {
-          throw new Error('audio or sarvam unavailable');
+      // Restart resume: a ready message with a saved transcript skips
+      // transcription entirely and only finishes unfinished renditions.
+      const hasSavedTranscript = sourceText.trim().length > 0;
+      let transcribedNow = false;
+      if (!hasSavedTranscript) {
+        try {
+          if (this.sarvamClient === null || msg.audio === null) {
+            throw new Error('audio or sarvam unavailable');
+          }
+          const transcription = await transcribeAudio(this.sarvamClient, {
+            audio: msg.audio,
+            filename: recordingFilename(msg.audioContentType),
+            contentType: msg.audioContentType ?? 'audio/webm',
+          });
+          sourceText = transcription.transcript.trim();
+          if (sourceText.length === 0) {
+            throw new Error('empty transcript');
+          }
+          const sender = await this.store.findMember(msg.roomId, msg.senderId);
+          sourceLanguage = toFrontendLanguage(
+            transcription.languageCode,
+            sender?.listeningLanguage ?? 'en',
+          );
+        } catch {
+          const status = msg.attempts >= MAX_WORKER_ATTEMPTS ? 'failed' : 'pending';
+          await this.store.updateMessageTranscription(msg.id, sourceLanguage, sourceText, status);
+          await this.touch(room.id);
+          await this.emitMessageEvent({ type: 'state', roomCode: room.code });
+          continue;
         }
-        const transcription = await transcribeAudio(this.sarvamClient, {
-          audio: msg.audio,
-          filename: recordingFilename(msg.audioContentType),
-          contentType: msg.audioContentType ?? 'audio/webm',
-        });
-        sourceText = transcription.transcript.trim();
-        if (sourceText.length === 0) {
-          throw new Error('empty transcript');
-        }
-        const sender = await this.store.findMember(msg.roomId, msg.senderId);
-        sourceLanguage = toFrontendLanguage(
-          transcription.languageCode,
-          sender?.listeningLanguage ?? 'en',
-        );
-      } catch {
-        const status = msg.attempts >= MAX_WORKER_ATTEMPTS ? 'failed' : 'pending';
-        await this.store.updateMessageTranscription(msg.id, sourceLanguage, sourceText, status);
+        transcribedNow = true;
+        await this.store.updateMessageTranscription(msg.id, sourceLanguage, sourceText, 'ready');
         await this.touch(room.id);
         await this.emitMessageEvent({ type: 'state', roomCode: room.code });
-        continue;
       }
-      await this.store.updateMessageTranscription(msg.id, sourceLanguage, sourceText, 'ready');
-      await this.touch(room.id);
-      await this.emitMessageEvent({ type: 'state', roomCode: room.code });
 
       const pending = (await this.store.listRenditionStatuses(msg.id)).filter(
         (r) => r.status === 'pending' || r.status === 'translating' || r.status === 'synthesizing',
@@ -1028,13 +1035,18 @@ export class RoomService {
         return out;
       });
 
-      await this.extractDraftIfAny({
-        roomId: room.id,
-        messageId: msg.id,
-        createdBy: msg.senderId,
-        sourceText,
-        sourceLanguage,
-      });
+      // Extraction runs once per message: after fresh transcription, or after
+      // finishing renditions on a resumed run. A resume that finds nothing
+      // unfinished already extracted (or never will — manual create remains).
+      if (transcribedNow || pending.length > 0) {
+        await this.extractDraftIfAny({
+          roomId: room.id,
+          messageId: msg.id,
+          createdBy: msg.senderId,
+          sourceText,
+          sourceLanguage,
+        });
+      }
       await this.touch(room.id);
       await this.emitMessageEvent({ type: 'state', roomCode: room.code });
       processed += 1;

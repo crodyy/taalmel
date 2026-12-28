@@ -6,6 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { PostgresRoomStore } from '../src/rooms/postgres-store.js';
 import { RoomService } from '../src/rooms/service.js';
 import { DuplicateRoomCodeError } from '../src/rooms/types.js';
+import { createMockSarvamClient } from './helpers/sarvam-mock.js';
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
 const describeWithDatabase = testDatabaseUrl ? describe : describe.skip;
@@ -349,5 +350,82 @@ describeWithDatabase('PostgreSQL room store integration', () => {
     expect(boundary3).toBeGreaterThan(boundary1);
     expect(rejoined.state.messages.map((m) => m.id)).not.toContain(afterId);
     expect(rejoined.state.messages.map((m) => m.id)).not.toContain(beforeId);
+  });
+
+  it('resumes unfinished renditions after a worker restart without repeating completed work', async () => {
+    const mock = createMockSarvamClient();
+    const service = new RoomService({ store, sarvamClient: mock.client });
+    const created = await service.createRoom('Restart room');
+    const sender = await service.joinRoom(
+      created.code,
+      { id: randomUUID(), name: 'Sender', language: 'en', role: 'organizer' },
+      null,
+    );
+    const hindi = await service.joinRoom(
+      created.code,
+      { id: randomUUID(), name: 'Hindi', language: 'hi', role: 'volunteer' },
+      null,
+    );
+    await service.joinRoom(
+      created.code,
+      { id: randomUUID(), name: 'Telugu', language: 'te', role: 'volunteer' },
+      null,
+    );
+    const roomRow = (await store.findRoomByCode(created.code))!;
+
+    // Worker already transcribed and finished 'hi', then "restarted" before 'te'.
+    const seeded = await store.insertMessage({
+      roomId: roomRow.id,
+      clientId: randomUUID(),
+      senderId: sender.member.id,
+      sourceLanguage: 'en',
+      sourceText: 'hello gate',
+      audio: Buffer.from('fake-wav-bytes'),
+      audioContentType: 'audio/wav',
+      durationSeconds: null,
+      status: 'ready',
+      attempts: 1,
+    });
+    await store.upsertRendition({
+      messageId: seeded.id,
+      language: 'hi',
+      text: 'hi-done-text',
+      textLanguage: 'hi',
+      status: 'ready',
+      audio: Buffer.from('hi-done-audio'),
+    });
+    await store.upsertRendition({
+      messageId: seeded.id,
+      language: 'te',
+      text: '',
+      textLanguage: 'te',
+      status: 'pending',
+      audio: null,
+    });
+    mock.transcribe.mockClear();
+    mock.translate.mockClear();
+    mock.convert.mockClear();
+
+    const { processed } = await service.processPendingMessages();
+    expect(processed).toBeGreaterThanOrEqual(1);
+    expect(mock.transcribe).not.toHaveBeenCalled();
+    expect(mock.translate).toHaveBeenCalledTimes(1);
+    expect(mock.convert).toHaveBeenCalledTimes(1);
+
+    const messages = await store.listMessages(roomRow.id, 0);
+    const message = messages.find((m) => m.id === seeded.id)!;
+    expect(message.status).toBe('ready');
+    const storedMessage = await store.findMessageByClientId(roomRow.id, seeded.clientId);
+    expect(storedMessage?.attempts).toBe(1);
+    const byLanguage = Object.fromEntries(message.renditions.map((r) => [r.language, r]));
+    expect(byLanguage.hi?.text).toBe('hi-done-text');
+    expect(byLanguage.hi?.status).toBe('ready');
+    expect(byLanguage.te?.status).toBe('ready');
+    expect(byLanguage.te?.audioReady).toBe(true);
+
+    const hindiState = await service.getRoomState(created.code, hindi.token ?? '');
+    const hindiMessage = hindiState.messages.find((m) => m.id === seeded.id)!;
+    expect(hindiMessage.renditions.map((r) => r.language)).toEqual(['hi']);
+    expect(hindiMessage.renditions[0]!.text).toBe('hi-done-text');
   });
 });

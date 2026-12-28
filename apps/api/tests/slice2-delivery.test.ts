@@ -408,6 +408,73 @@ describe('slice2 audio acceptance and async worker', () => {
     }
   });
 
+  it('(14) restarted worker resumes unfinished renditions from the saved transcript without repeating completed work', async () => {
+    const { service, mock, code, roomId, store, join } = await setup();
+    const sender = await join('Sender', 'en');
+    const hi = await join('HindiEar', 'hi');
+    await join('TeluguEar', 'te');
+
+    // Simulate a worker that already transcribed and finished 'hi', then died
+    // before 'te': message ready with saved transcript, hi ready, te pending.
+    const seeded = await store.insertMessage({
+      roomId,
+      clientId: randomUUID(),
+      senderId: sender.memberId,
+      sourceLanguage: 'en',
+      sourceText: SOURCE_TEXT,
+      audio: Buffer.from('fake-wav-bytes'),
+      audioContentType: 'audio/wav',
+      durationSeconds: null,
+      status: 'ready',
+      attempts: 1,
+    });
+    await store.upsertRendition({
+      messageId: seeded.id,
+      language: 'hi',
+      text: 'hi-done-text',
+      textLanguage: 'hi',
+      status: 'ready',
+      audio: Buffer.from('hi-done-audio'),
+    });
+    await store.upsertRendition({
+      messageId: seeded.id,
+      language: 'te',
+      text: '',
+      textLanguage: 'te',
+      status: 'pending',
+      audio: null,
+    });
+
+    mock.transcribe.mockClear();
+    mock.translate.mockClear();
+    mock.convert.mockClear();
+
+    const { processed } = await service.processPendingMessages();
+    expect(processed).toBeGreaterThanOrEqual(1);
+    expect(mock.transcribe).not.toHaveBeenCalled();
+    expect(mock.translate).toHaveBeenCalledTimes(1);
+    const translateArg = mock.translate.mock.calls[0]![0] as { target_language_code: string };
+    expect(translateArg.target_language_code).toBe('te-IN');
+    expect(mock.convert).toHaveBeenCalledTimes(1);
+    const convertArg = mock.convert.mock.calls[0]![0] as { language_code: string };
+    expect(convertArg.language_code).toBe('te-IN');
+
+    const hiState = await stateFor(service, code, hi.token);
+    const hiMessage = messageOf(hiState, seeded.id);
+    expect(hiMessage.status).toBe('ready');
+    expect(hiMessage.renditions).toHaveLength(1);
+    expect(hiMessage.renditions[0]!.text).toBe('hi-done-text');
+    expect(hiMessage.renditions[0]!.status).toBe('ready');
+
+    const senderState = await stateFor(service, code, sender.token);
+    const message = messageOf(senderState, seeded.id);
+    expect(message.status).toBe('ready');
+    expect(statusMap(renditionStatusesOf(senderState, message))).toEqual({
+      hi: 'ready',
+      te: 'ready',
+    });
+  });
+
   it('(12) translate failure degrades that rendition to text_ready source text; other renditions and message still succeed', async () => {
     const translate = vi.fn(
       async (request: {

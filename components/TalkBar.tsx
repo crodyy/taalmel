@@ -50,6 +50,7 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, di
   const clientIdRef = useRef<string | null>(null);
   const pendingRef = useRef<{ audio: Blob; duration: number; clientId: string; turnToken: number | null } | null>(null);
   const releasedWhileAcquiringRef = useRef(false);
+  const startInFlightRef = useRef(false);
   const roomCodeRef = useRef(roomCode);
   useEffect(() => {
     roomCodeRef.current = roomCode;
@@ -68,6 +69,7 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, di
 
   // If unmounted while holding the floor without sending, give it back.
   useEffect(() => () => {
+    releasedWhileAcquiringRef.current = true;
     const code = roomCodeRef.current;
     if (code && turnTokenRef.current !== null) {
       void transport.cancelFloor(code, turnTokenRef.current).catch(() => {});
@@ -100,6 +102,7 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, di
 
   const start = async () => {
     if (disabled || acquiring || recording) return;
+    startInFlightRef.current = true;
     setError("");
     setHeldNote("");
     setSendFailed(false);
@@ -113,11 +116,13 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, di
       try {
         const res = await transport.acquireFloor(roomCode);
         if ("held" in res) {
+          startInFlightRef.current = false;
           setHeldNote(`${holderName(res.holderMemberId)} is speaking`);
           return;
         }
         turnToken = res.turnToken;
       } catch {
+        startInFlightRef.current = false;
         setError("Could not take the floor. Please try again.");
         return;
       } finally {
@@ -125,6 +130,7 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, di
       }
       if (releasedWhileAcquiringRef.current) {
         // Pointer already released while acquiring: hand the floor back, don't record.
+        startInFlightRef.current = false;
         if (turnToken !== null) void transport.cancelFloor(roomCode, turnToken).catch(() => {});
         return;
       }
@@ -134,6 +140,16 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, di
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (releasedWhileAcquiringRef.current) {
+        // Released (or unmounted) while the permission prompt was open: stop
+        // the just-granted tracks and return this attempt's lease. The cancel
+        // carries this attempt's token, so a newer turn is never cleared.
+        startInFlightRef.current = false;
+        stream.getTracks().forEach((t) => t.stop());
+        if (roomCode && turnToken !== null) void transport.cancelFloor(roomCode, turnToken).catch(() => {});
+        clearTurn();
+        return;
+      }
       const rec = new MediaRecorder(stream);
       const chunks: Blob[] = [];
       rec.ondataavailable = (e) => {
@@ -153,6 +169,7 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, di
       };
       recorderRef.current = rec;
       startedAtRef.current = Date.now();
+      startInFlightRef.current = false;
       setSeconds(0);
       setRecording(true);
       rec.start();
@@ -162,6 +179,7 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, di
         if (s >= MAX_SECONDS) stop(false);
       }, 250);
     } catch {
+      startInFlightRef.current = false;
       if (roomCode && turnTokenRef.current !== null) {
         void transport.cancelFloor(roomCode, turnTokenRef.current).catch(() => {});
       }
@@ -252,7 +270,7 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, di
           disabled={disabled}
           className={`talkbtn ${recording ? "talkbtn--recording" : ""} ${cancelArmed ? "talkbtn--cancel" : ""}`}
           onPointerDown={(e) => { e.preventDefault(); if (!recording) void start(); }}
-          onPointerUp={() => { if (acquiring) releasedWhileAcquiringRef.current = true; if (recording) stop(cancelArmed); }}
+          onPointerUp={() => { if (startInFlightRef.current) releasedWhileAcquiringRef.current = true; if (recording) stop(cancelArmed); }}
           onPointerLeave={() => { if (recording) setCancelArmed(true); }}
           onPointerEnter={() => setCancelArmed(false)}
           aria-label="Hold to talk"
