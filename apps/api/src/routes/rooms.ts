@@ -210,10 +210,16 @@ export const roomRoutes: FastifyPluginCallback<RoomRoutesOptions> = (app, option
       ...(body.text !== undefined ? { text: body.text } : {}),
       ...(audio !== undefined ? { audio } : {}),
       ...(body.durationSeconds !== undefined ? { durationSeconds: body.durationSeconds } : {}),
+      ...(body.turnToken !== undefined ? { turnToken: body.turnToken } : {}),
     });
     publisher.publishState(result.roomCode, result.broadcastState);
-    reply.status(result.duplicate ? 200 : 201);
-    return { duplicate: result.duplicate, state: result.state };
+    reply.status(result.duplicate ? 200 : result.status === 'pending' ? 202 : 201);
+    return {
+      duplicate: result.duplicate,
+      state: result.state,
+      messageId: result.messageId,
+      status: result.status,
+    };
   });
 
   app.get('/rooms/:code/messages/:messageId/audio', async (request, reply) => {

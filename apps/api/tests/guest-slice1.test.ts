@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { io as createClient, type Socket } from 'socket.io-client';
 import { describe, expect, it, vi } from 'vitest';
 import type { Member, RoomState } from '../src/rooms/types.js';
+import type { RoomService } from '../src/rooms/service.js';
 import { createTestContext } from './helpers/test-app.js';
 import { chatCompletion, createMockSarvamClient } from './helpers/sarvam-mock.js';
 
@@ -99,7 +100,16 @@ async function roomState(app: FastifyInstance, code: string, token: string): Pro
   return response.json<RoomState>();
 }
 
-async function sendAudio(app: FastifyInstance, code: string, token: string): Promise<string> {
+async function sendAudio(
+  service: RoomService,
+  app: FastifyInstance,
+  code: string,
+  token: string,
+): Promise<string> {
+  const session = (await service.authenticateSocketToken(token)).session;
+  const floor = await service.acquireFloor(session);
+  expect(floor.granted).toBe(true);
+  const turnToken = floor.granted ? floor.turnToken : 0;
   const boundary = '----taalmel-guest-test';
   const head = Buffer.from(
     [
@@ -107,6 +117,10 @@ async function sendAudio(app: FastifyInstance, code: string, token: string): Pro
       'Content-Disposition: form-data; name="clientId"',
       '',
       randomUUID(),
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="turnToken"',
+      '',
+      String(turnToken),
       `--${boundary}`,
       'Content-Disposition: form-data; name="voice"; filename="message.wav"',
       'Content-Type: audio/wav',
@@ -120,7 +134,8 @@ async function sendAudio(app: FastifyInstance, code: string, token: string): Pro
     headers: { ...auth(token), 'content-type': `multipart/form-data; boundary=${boundary}` },
     payload: Buffer.concat([head, Buffer.from('fake-wav-bytes'), tail]),
   });
-  expect(sent.statusCode).toBe(201);
+  expect(sent.statusCode).toBe(202);
+  await service.processPendingMessages();
   const state = await roomState(app, code, token);
   return state.messages.at(-1)!.id;
 }
@@ -161,12 +176,12 @@ describe('guest session cookie', () => {
 describe('guest join history boundary', () => {
   it('hides pre-join messages from state and media, shows post-join ones', async () => {
     const mock = createMockSarvamClient();
-    const { app } = createTestContext({}, { sarvamClient: mock.client });
+    const { app, service } = createTestContext({}, { sarvamClient: mock.client });
     const code = await createRoom(app);
     const legacyEn = await legacyJoin(app, code, { name: 'Lead', language: 'en' });
     await legacyJoin(app, code, { name: 'Hindi ear', language: 'hi' });
 
-    const beforeId = await sendAudio(app, code, legacyEn.token);
+    const beforeId = await sendAudio(service, app, code, legacyEn.token);
 
     const { guest, cookie } = await createGuest(app);
     const joined = await guestJoin(app, code, cookie, 'hi');
@@ -194,7 +209,7 @@ describe('guest join history boundary', () => {
     expect(renditionBefore.statusCode).toBe(404);
 
     // Post-join message is visible and playable (original + own-language rendition).
-    const afterId = await sendAudio(app, code, legacyEn.token);
+    const afterId = await sendAudio(service, app, code, legacyEn.token);
     const stateAfter = await roomState(app, code, guestToken);
     expect(stateAfter.messages.map((m) => m.id)).toContain(afterId);
     const originalAfter = await app.inject({
@@ -235,7 +250,7 @@ describe('guest join history boundary', () => {
       );
     });
     const mock = createMockSarvamClient({ completionsV2 });
-    const { app } = createTestContext({}, { sarvamClient: mock.client });
+    const { app, service } = createTestContext({}, { sarvamClient: mock.client });
     const code = await createRoom(app);
     const legacy = await legacyJoin(app, code, { name: 'Lead', language: 'en' });
 
@@ -244,12 +259,12 @@ describe('guest join history boundary', () => {
     const earlyJoined = await guestJoin(app, code, earlyGuest.cookie, 'hi');
     expect(earlyJoined.response.statusCode).toBe(200);
 
-    const beforeId = await sendAudio(app, code, legacy.token);
+    const beforeId = await sendAudio(service, app, code, legacy.token);
 
     const { cookie } = await createGuest(app);
     const joined = await guestJoin(app, code, cookie, 'hi');
     expect(joined.response.statusCode).toBe(200);
-    const afterId = await sendAudio(app, code, legacy.token);
+    const afterId = await sendAudio(service, app, code, legacy.token);
 
     // Late joiner gets the hi recap (generates + caches it), response-filtered.
     const guestSummary = await app.inject({
@@ -341,15 +356,15 @@ describe('guest membership switch and language lock', () => {
 describe('socket credential', () => {
   it('issues a short-lived room credential after guest validation and scopes socket state by the boundary', async () => {
     const mock = createMockSarvamClient();
-    const { app } = createTestContext({}, { sarvamClient: mock.client });
+    const { app, service } = createTestContext({}, { sarvamClient: mock.client });
     const code = await createRoom(app);
     const legacy = await legacyJoin(app, code, { name: 'Lead', language: 'en' });
-    const beforeId = await sendAudio(app, code, legacy.token);
+    const beforeId = await sendAudio(service, app, code, legacy.token);
 
     const { cookie } = await createGuest(app);
     const joined = await guestJoin(app, code, cookie, 'hi');
     expect(joined.response.statusCode).toBe(200);
-    const afterId = await sendAudio(app, code, legacy.token);
+    const afterId = await sendAudio(service, app, code, legacy.token);
 
     const issued = await app.inject({
       method: 'POST',
@@ -391,7 +406,7 @@ describe('socket credential', () => {
 
   it('revokes the old-room socket immediately when the guest switches rooms from a second tab', async () => {
     const mock = createMockSarvamClient();
-    const { app } = createTestContext({}, { sarvamClient: mock.client });
+    const { app, service } = createTestContext({}, { sarvamClient: mock.client });
     const codeA = await createRoom(app);
     const codeB = await createRoom(app);
     const legacy = await legacyJoin(app, codeA, { name: 'Lead', language: 'en' });
@@ -456,7 +471,7 @@ describe('socket credential', () => {
       });
 
       // A new message in room A must not reach the revoked tab-1 socket.
-      const lateId = await sendAudio(app, codeA, legacy.token);
+      const lateId = await sendAudio(service, app, codeA, legacy.token);
       await new Promise((resolve) => setTimeout(resolve, 500));
       for (const ids of statesAfterSwitch) {
         expect(ids).not.toContain(lateId);

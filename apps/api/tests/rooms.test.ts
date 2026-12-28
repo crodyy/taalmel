@@ -323,6 +323,8 @@ describe('member registration and sessions', () => {
         members: [joined.body.member],
         messages: [],
         tasks: [],
+        revision: expect.any(Number),
+        floor: null,
       });
     } finally {
       await app.close();

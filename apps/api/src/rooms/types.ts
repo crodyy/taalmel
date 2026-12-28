@@ -31,6 +31,8 @@ export interface RoomState {
   members: Member[];
   messages: MessageView[];
   tasks: TaskView[];
+  revision: number;
+  floor: { memberId: string; expiresAt: string } | null;
 }
 
 /** Frontend wire shape for a task (see lib/types.ts Task). */
@@ -85,7 +87,14 @@ export interface MessageView {
   duration?: number;
   hasAudio: boolean;
   taskId?: string;
-  renditions: { language: Language; text: string; audioReady: boolean }[];
+  renditions: {
+    language: Language;
+    text: string;
+    audioReady: boolean;
+    status: string;
+    textLanguage: Language;
+  }[];
+  renditionStatuses?: { language: Language; status: string }[];
 }
 
 export interface StoredMessage {
@@ -97,6 +106,7 @@ export interface StoredMessage {
   sourceText: string;
   status: string;
   roomSeq: number;
+  attempts: number;
   audio: Buffer | null;
   audioContentType: string | null;
   durationSeconds: number | null;
@@ -112,6 +122,21 @@ export interface NewMessageInput {
   audio: Buffer | null;
   audioContentType: string | null;
   durationSeconds: number | null;
+  status?: string;
+  attempts?: number;
+  createdAt?: string;
+}
+
+export interface FloorState {
+  memberId: string;
+  turnToken: number;
+  expiresAt: string;
+}
+
+export interface AcceptPendingMessageInput {
+  message: NewMessageInput;
+  languages: Language[];
+  floor: { roomId: string; memberId: string; turnToken: number };
 }
 
 export interface NewRenditionInput {
@@ -119,6 +144,8 @@ export interface NewRenditionInput {
   language: Language;
   text: string;
   audio: Buffer | null;
+  textLanguage?: Language;
+  status?: string;
 }
 
 export interface StoredSummary {
@@ -156,6 +183,10 @@ export interface RoomRecord {
   code: string;
   name: string;
   createdAt: string;
+  floorMemberId: string | null;
+  floorTurnToken: number;
+  floorExpiresAt: string | null;
+  revision: number;
 }
 
 export interface StoredMember {
@@ -256,9 +287,30 @@ export interface RoomStore {
   maxMessageSeq(roomId: string): Promise<number>;
   insertSocketCredential(input: StoredSocketCredential): Promise<void>;
   findSocketCredential(tokenHash: string): Promise<StoredSocketCredential | null>;
+  acquireFloor(
+    roomId: string,
+    memberId: string,
+    expiresAtIso: string,
+    nowIso: string,
+  ): Promise<{ turnToken: number } | null>;
+  releaseFloor(roomId: string, memberId: string, turnToken: number): Promise<boolean>;
+  getFloor(roomId: string): Promise<FloorState | null>;
+  bumpRevision(roomId: string): Promise<number>;
+  acceptPendingMessage(input: AcceptPendingMessageInput): Promise<StoredMessage | null>;
+  claimPendingMessages(limit: number): Promise<StoredMessage[]>;
+  updateMessageTranscription(
+    messageId: string,
+    sourceLanguage: Language,
+    sourceText: string,
+    status: string,
+  ): Promise<void>;
+  listRenditionStatuses(
+    messageId: string,
+  ): Promise<{ language: Language; status: string }[]>;
   insertMessage(input: NewMessageInput): Promise<StoredMessage>;
   findMessageByClientId(roomId: string, clientId: string): Promise<StoredMessage | null>;
   insertRendition(input: NewRenditionInput): Promise<void>;
+  upsertRendition(input: NewRenditionInput): Promise<void>;
   listMessages(roomId: string, afterSeq?: number): Promise<MessageView[]>;
   getMessageAudio(
     messageId: string,

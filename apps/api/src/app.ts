@@ -22,9 +22,13 @@ export interface BuildAppOptions {
   generateSessionToken?: () => string;
   sarvamClient?: SarvamClientPort | null;
   now?: () => number;
+  enableMessageWorker?: boolean;
 }
 
-export function buildApp(env: Env, options: BuildAppOptions): FastifyInstance {
+export function buildApp(
+  env: Env,
+  options: BuildAppOptions,
+): FastifyInstance & { roomService: RoomService } {
   const app = Fastify({
     logger: createLoggerOptions(env),
     logController: new LogController({ requestIdLogLabel: 'requestId' }),
@@ -50,6 +54,29 @@ export function buildApp(env: Env, options: BuildAppOptions): FastifyInstance {
     ...(options.now !== undefined ? { now: options.now } : {}),
   });
   const realtime = createRealtime(app, env, roomService);
+
+  roomService.setMessageEventHandler(async (event) => {
+    if (event.type === 'state') {
+      const state = await roomService.getStateForRoom(event.roomCode);
+      realtime.publisher.publishState(event.roomCode, state);
+    } else {
+      realtime.publisher.publishRenditionFailed(event.roomCode, event.memberId, {
+        messageId: event.messageId,
+        language: event.language,
+        errorCode: event.errorCode,
+      });
+    }
+  });
+
+  if (options.enableMessageWorker === true) {
+    const timer = setInterval(() => {
+      void roomService.processPendingMessages(5).catch(() => undefined);
+    }, 1000);
+    timer.unref();
+    app.addHook('onClose', () => {
+      clearInterval(timer);
+    });
+  }
 
   registerRequestId(app);
   registerErrorHandler(app);
@@ -91,5 +118,5 @@ export function buildApp(env: Env, options: BuildAppOptions): FastifyInstance {
     await roomService.close();
   });
 
-  return app;
+  return Object.assign(app, { roomService });
 }

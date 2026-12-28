@@ -9,6 +9,7 @@ import {
   fetchAudioBlob,
   fetchRoom,
   fetchSummaryAudioBlob,
+  httpBaseUrl,
   issueSocketCredential as issueSocketCredentialApi,
   joinRoom as joinRoomApi,
   joinRoomAsGuest as joinRoomAsGuestApi,
@@ -26,9 +27,45 @@ import type { Language, Member, RoomState, RoomSummary, Task } from './types';
 
 export type ConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'disconnected';
 
+export interface FloorGrantedEvent {
+  memberId: string;
+  turnToken: number;
+  expiresAt: string;
+  revision: number;
+}
+
+export interface FloorReleasedEvent {
+  memberId: string;
+  turnToken: number;
+  revision: number;
+  reason: string;
+}
+
+export type FloorEvent =
+  | ({ kind: 'granted' } & FloorGrantedEvent)
+  | ({ kind: 'released' } & FloorReleasedEvent)
+  | ({ kind: 'expired' } & FloorReleasedEvent);
+
+export interface RenditionFailedEvent {
+  messageId: string;
+  language: Language;
+  errorCode: string;
+}
+
+export type AcquireFloorResult =
+  | { turnToken: number; expiresAt: string; revision: number }
+  | { held: true; holderMemberId: string; expiresAt: string; retryAfterMs: number };
+
+export interface FloorEndResult {
+  released: boolean;
+  revision?: number;
+}
+
 export interface SubscribeOptions {
   onStatus?: (status: ConnectionStatus) => void;
   onError?: (message: string, code?: string) => void;
+  onFloor?: (event: FloorEvent) => void;
+  onRenditionFailed?: (event: RenditionFailedEvent) => void;
 }
 
 /**
@@ -41,13 +78,16 @@ export interface Transport {
   previewRoom(code: string): Promise<RoomPreview>;
   load(code: string): Promise<RoomState>;
   subscribe(code: string, cb: (s: RoomState) => void, options?: SubscribeOptions): () => void;
+  acquireFloor(code: string): Promise<AcquireFloorResult>;
+  releaseFloor(code: string, turnToken: number): Promise<FloorEndResult>;
+  cancelFloor(code: string, turnToken: number): Promise<FloorEndResult>;
   join(code: string, member: Member): Promise<Member>;
   updateMember(code: string, member: Member): Promise<Member>;
   leave(code: string, memberId: string): Promise<void>;
   sendMessage(
     code: string,
     sender: Member,
-    input: { text?: string; audio?: Blob; duration?: number },
+    input: { text?: string; audio?: Blob; duration?: number; clientId?: string; turnToken?: number },
   ): Promise<RoomState>;
   fetchAudioUrl(code: string, messageId: string, kind: 'original' | Language): Promise<string>;
   summarize(code: string): Promise<RoomSummary>;
@@ -85,8 +125,24 @@ interface RoomErrorPayload {
   message: string;
 }
 
+type FloorAcquireAck =
+  | { ok: true; turnToken: number; expiresAt: string; revision: number }
+  | { ok: false; code: 'FLOOR_HELD'; holderMemberId: string; expiresAt: string; retryAfterMs: number }
+  | { ok: false; code: string; message: string };
+
+type FloorEndAck =
+  | { ok: true; revision: number }
+  | { ok: false; code: 'STALE_TURN'; message: string }
+  | { ok: false; code: string; message: string };
+
 interface ClientToServerEvents {
   'room:join': (payload: { code: string }) => void;
+  'floor:acquire': (
+    payload: { clientRequestId?: string },
+    callback: (ack: FloorAcquireAck) => void,
+  ) => void;
+  'floor:release': (payload: { turnToken: number }, callback: (ack: FloorEndAck) => void) => void;
+  'floor:cancel': (payload: { turnToken: number }, callback: (ack: FloorEndAck) => void) => void;
 }
 
 interface ServerToClientEvents {
@@ -95,6 +151,10 @@ interface ServerToClientEvents {
   'member:updated': (payload: MemberChangePayload) => void;
   'member:left': (payload: MemberLeftPayload) => void;
   'room:error': (payload: RoomErrorPayload) => void;
+  'floor:granted': (payload: FloorGrantedEvent) => void;
+  'floor:released': (payload: FloorReleasedEvent) => void;
+  'floor:expired': (payload: FloorReleasedEvent) => void;
+  'rendition:failed': (payload: RenditionFailedEvent) => void;
 }
 
 type RoomSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
@@ -104,6 +164,10 @@ function normalizeCode(code: string): string {
 }
 
 class RealTransport implements Transport {
+  /** Single active subscription at a time in this app; floor methods reuse its socket. */
+  private activeSocket: RoomSocket | null = null;
+  private activeCode = '';
+
   createRoom(name: string) {
     return createRoomApi(name);
   }
@@ -159,6 +223,8 @@ class RealTransport implements Transport {
     });
 
     let disposed = false;
+    this.activeSocket = socket;
+    this.activeCode = normalized;
     options?.onStatus?.('connecting');
 
     socket.on('connect', () => {
@@ -187,6 +253,19 @@ class RealTransport implements Transport {
       if (!disposed) options?.onError?.(payload.message, payload.code);
     });
 
+    socket.on('floor:granted', (payload) => {
+      if (!disposed) options?.onFloor?.({ kind: 'granted', ...payload });
+    });
+    socket.on('floor:released', (payload) => {
+      if (!disposed) options?.onFloor?.({ kind: 'released', ...payload });
+    });
+    socket.on('floor:expired', (payload) => {
+      if (!disposed) options?.onFloor?.({ kind: 'expired', ...payload });
+    });
+    socket.on('rendition:failed', (payload) => {
+      if (!disposed) options?.onRenditionFailed?.(payload);
+    });
+
     socket.on('disconnect', (reason) => {
       if (disposed) return;
       options?.onStatus?.(reason === 'io client disconnect' ? 'disconnected' : 'reconnecting');
@@ -204,9 +283,70 @@ class RealTransport implements Transport {
 
     return () => {
       disposed = true;
+      if (this.activeSocket === socket) {
+        this.activeSocket = null;
+        this.activeCode = '';
+      }
       socket.removeAllListeners();
       socket.disconnect();
     };
+  }
+
+  private floorSocket(code: string): RoomSocket {
+    const normalized = normalizeCode(code);
+    if (!this.activeSocket || this.activeCode !== normalized) {
+      throw new Error('Not connected to this channel yet. Please try again.');
+    }
+    return this.activeSocket;
+  }
+
+  async acquireFloor(code: string): Promise<AcquireFloorResult> {
+    const socket = this.floorSocket(code);
+    let ack: FloorAcquireAck;
+    try {
+      ack = (await socket
+        .timeout(5000)
+        .emitWithAck('floor:acquire', {})) as FloorAcquireAck;
+    } catch {
+      throw new Error('Could not take the floor. Please try again.');
+    }
+    if (ack.ok) {
+      return { turnToken: ack.turnToken, expiresAt: ack.expiresAt, revision: ack.revision };
+    }
+    if (ack.code === 'FLOOR_HELD' && 'holderMemberId' in ack) {
+      return {
+        held: true,
+        holderMemberId: ack.holderMemberId,
+        expiresAt: ack.expiresAt,
+        retryAfterMs: ack.retryAfterMs,
+      };
+    }
+    throw new Error('message' in ack && ack.message ? ack.message : ack.code);
+  }
+
+  private async floorEnd(
+    event: 'floor:release' | 'floor:cancel',
+    code: string,
+    turnToken: number,
+  ): Promise<FloorEndResult> {
+    const socket = this.floorSocket(code);
+    let ack: FloorEndAck;
+    try {
+      ack = (await socket.timeout(5000).emitWithAck(event, { turnToken })) as FloorEndAck;
+    } catch {
+      throw new Error('Could not release the floor. Please try again.');
+    }
+    if (ack.ok) return { released: true, revision: ack.revision };
+    if (ack.code === 'STALE_TURN') return { released: false };
+    throw new Error('message' in ack && ack.message ? ack.message : ack.code);
+  }
+
+  releaseFloor(code: string, turnToken: number): Promise<FloorEndResult> {
+    return this.floorEnd('floor:release', code, turnToken);
+  }
+
+  cancelFloor(code: string, turnToken: number): Promise<FloorEndResult> {
+    return this.floorEnd('floor:cancel', code, turnToken);
   }
 
   async join(code: string, member: Member): Promise<Member> {
@@ -296,7 +436,7 @@ class RealTransport implements Transport {
   async sendMessage(
     code: string,
     sender: Member,
-    input: { text?: string; audio?: Blob; duration?: number },
+    input: { text?: string; audio?: Blob; duration?: number; clientId?: string; turnToken?: number },
   ): Promise<RoomState> {
     const normalized = normalizeCode(code);
     const session = loadSession(normalized);
@@ -308,8 +448,47 @@ class RealTransport implements Transport {
       );
     }
     void sender;
+    const clientId = input.clientId ?? uid();
+    if (input.turnToken !== undefined) {
+      // Lead owns lib/api.ts `sendRoomMessage` (no turnToken field yet), so the
+      // floor-token multipart send lives here until that helper grows the field.
+      // Audio accepted → 202; duplicate resend → 200. Both carry `{ state }`.
+      const form = new FormData();
+      form.set('clientId', clientId);
+      form.set('turnToken', String(input.turnToken));
+      if (input.duration !== undefined) form.set('durationSeconds', String(input.duration));
+      if (input.audio !== undefined) form.set('file', input.audio, 'recording.webm');
+      let response: Response;
+      try {
+        response = await fetch(
+          `${httpBaseUrl()}/api/v1/rooms/${encodeURIComponent(normalized)}/messages`,
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${session.token}` },
+            credentials: 'include',
+            body: form,
+          },
+        );
+      } catch {
+        throw new ApiError(0, 'NETWORK_ERROR', 'Unable to reach the server. Check your connection and try again.');
+      }
+      if (!response.ok) {
+        const text = await response.text();
+        let codeOr = 'REQUEST_FAILED';
+        let message = 'The request failed. Please try again.';
+        try {
+          const data = text ? (JSON.parse(text) as { code?: string; message?: string }) : {};
+          if (data.code) codeOr = data.code;
+          if (data.message) message = data.message;
+        } catch {
+          // keep defaults
+        }
+        throw new ApiError(response.status, codeOr, message);
+      }
+      return ((await response.json()) as { state: RoomState }).state;
+    }
     return sendRoomMessage(normalized, session.token, {
-      clientId: uid(),
+      clientId,
       ...(input.text !== undefined ? { text: input.text } : {}),
       ...(input.audio !== undefined ? { audio: input.audio } : {}),
       ...(input.duration !== undefined ? { durationSeconds: input.duration } : {}),

@@ -21,8 +21,40 @@ interface RoomErrorPayload {
   message: string;
 }
 
+interface FloorGrantedPayload {
+  memberId: string;
+  turnToken: number;
+  expiresAt: string;
+  revision: number;
+}
+
+interface FloorReleasedPayload {
+  memberId: string;
+  turnToken: number;
+  revision: number;
+  reason: string;
+}
+
+interface RenditionFailedPayload {
+  messageId: string;
+  language: string;
+  errorCode: string;
+}
+
+type FloorAcquireAck =
+  | { ok: true; turnToken: number; expiresAt: string; revision: number }
+  | { ok: false; code: 'FLOOR_HELD'; holderMemberId: string; expiresAt: string; retryAfterMs: number }
+  | { ok: false; code: string; message: string };
+
+type FloorReleaseAck =
+  | { ok: true; revision: number }
+  | { ok: false; code: string; message: string };
+
 interface ClientToServerEvents {
   'room:join': (payload: unknown) => void;
+  'floor:acquire': (payload: unknown, ack: (result: FloorAcquireAck) => void) => void;
+  'floor:release': (payload: unknown, ack: (result: FloorReleaseAck) => void) => void;
+  'floor:cancel': (payload: unknown, ack: (result: FloorReleaseAck) => void) => void;
 }
 
 interface ServerToClientEvents {
@@ -31,6 +63,10 @@ interface ServerToClientEvents {
   'member:updated': (payload: MemberChangePayload) => void;
   'member:left': (payload: MemberLeftPayload) => void;
   'room:error': (payload: RoomErrorPayload) => void;
+  'floor:granted': (payload: FloorGrantedPayload) => void;
+  'floor:released': (payload: FloorReleasedPayload) => void;
+  'floor:expired': (payload: FloorReleasedPayload) => void;
+  'rendition:failed': (payload: RenditionFailedPayload) => void;
 }
 
 interface InterServerEvents {
@@ -53,6 +89,11 @@ export interface RealtimePublisher {
   publishMemberUpdated(code: string, member: Member, state: RoomState): void;
   publishMemberLeft(code: string, memberId: string, state: RoomState): Promise<void>;
   publishState(code: string, state: RoomState): void;
+  publishRenditionFailed(
+    code: string,
+    memberId: string,
+    payload: RenditionFailedPayload,
+  ): void;
 }
 
 export interface Realtime {
@@ -150,15 +191,129 @@ export function createRealtime(
         }
       })();
     });
+
+    socket.on('floor:acquire', (payload, ack) => {
+      void (async () => {
+        try {
+          const session = socket.data.session;
+          if (session === undefined) {
+            ack({ ok: false, code: 'UNAUTHENTICATED', message: 'A valid member session is required' });
+            return;
+          }
+          const clientRequestId =
+            typeof payload === 'object' &&
+            payload !== null &&
+            'clientRequestId' in (payload as Record<string, unknown>) &&
+            typeof (payload as { clientRequestId?: unknown }).clientRequestId === 'string'
+              ? (payload as { clientRequestId: string }).clientRequestId
+              : undefined;
+          const result = await roomService.acquireFloor(session, clientRequestId);
+          if (!result.granted) {
+            ack({
+              ok: false,
+              code: 'FLOOR_HELD',
+              holderMemberId: result.holderMemberId,
+              expiresAt: result.expiresAt,
+              retryAfterMs: result.retryAfterMs,
+            });
+            return;
+          }
+          ack({
+            ok: true,
+            turnToken: result.turnToken,
+            expiresAt: result.expiresAt,
+            revision: result.revision,
+          });
+          const channel = roomChannel(session.roomCode);
+          if (result.previousExpired !== undefined) {
+            io.to(channel).emit('floor:expired', {
+              memberId: result.previousExpired.memberId,
+              turnToken: result.previousExpired.turnToken,
+              revision: result.revision,
+              reason: 'expired',
+            });
+          }
+          io.to(channel).emit('floor:granted', {
+            memberId: session.memberId,
+            turnToken: result.turnToken,
+            expiresAt: result.expiresAt,
+            revision: result.revision,
+          });
+        } catch (error) {
+          app.log.error({ err: error }, 'Socket floor acquire failed');
+          const payloadForClient = errorPayload(error);
+          ack({ ok: false, code: payloadForClient.code, message: payloadForClient.message });
+        }
+      })();
+    });
+
+    const floorReleaseHandler =
+      (reason: 'released' | 'cancelled') =>
+      (payload: unknown, ack: (result: FloorReleaseAck) => void) => {
+        void (async () => {
+          try {
+            const session = socket.data.session;
+            if (session === undefined) {
+              ack({ ok: false, code: 'UNAUTHENTICATED', message: 'A valid member session is required' });
+              return;
+            }
+            const turnToken =
+              typeof payload === 'object' && payload !== null && 'turnToken' in payload
+                ? (payload as { turnToken?: unknown }).turnToken
+                : undefined;
+            if (typeof turnToken !== 'number' || !Number.isInteger(turnToken)) {
+              ack({ ok: false, code: 'STALE_TURN', message: 'A valid turn token is required' });
+              return;
+            }
+            const result = await roomService.releaseFloor(session, turnToken, reason);
+            if (!result.released) {
+              ack({ ok: false, code: 'STALE_TURN', message: 'This turn is no longer yours' });
+              return;
+            }
+            ack({ ok: true, revision: result.revision });
+            io.to(roomChannel(session.roomCode)).emit('floor:released', {
+              memberId: session.memberId,
+              turnToken,
+              revision: result.revision,
+              reason,
+            });
+          } catch (error) {
+            app.log.error({ err: error }, 'Socket floor release failed');
+            const payloadForClient = errorPayload(error);
+            ack({ ok: false, code: payloadForClient.code, message: payloadForClient.message });
+          }
+        })();
+      };
+
+    socket.on('floor:release', floorReleaseHandler('released'));
+    socket.on('floor:cancel', floorReleaseHandler('cancelled'));
   });
 
-  const filterStateForSocket = (state: RoomState, session: SocketSession | undefined): RoomState =>
-    session === undefined
-      ? state
-      : {
-          ...state,
-          messages: state.messages.filter((m) => (m.roomSeq ?? 0) > session.historyAfterSeq),
-        };
+  const filterStateForSocket = (state: RoomState, session: SocketSession | undefined): RoomState => {
+    if (session === undefined) {
+      return state;
+    }
+    return {
+      ...state,
+      messages: state.messages
+        .filter((m) => (m.roomSeq ?? 0) > session.historyAfterSeq)
+        .map((m) => {
+          const isSender = m.senderId === session.memberId;
+          return {
+            ...m,
+            renditions: m.renditions.filter((r) => r.language === session.listeningLanguage),
+            ...(isSender
+              ? {
+                  renditionStatuses: m.renditions.map((r) => ({
+                    language: r.language,
+                    status: r.status,
+                  })),
+                }
+              : {}),
+          };
+        }),
+    };
+  };
 
   const emitToRoom = async (
     code: string,
@@ -196,6 +351,14 @@ export function createRealtime(
     publishState(code, state) {
       void emitToRoom(code, (socket) => {
         socket.emit('room:state', filterStateForSocket(state, socket.data.session));
+      });
+    },
+
+    publishRenditionFailed(code, memberId, payload) {
+      void emitToRoom(code, (socket) => {
+        if (socket.data.session?.memberId === memberId) {
+          socket.emit('rendition:failed', payload);
+        }
       });
     },
 

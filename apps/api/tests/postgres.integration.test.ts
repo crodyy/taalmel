@@ -16,11 +16,12 @@ const migrations = [
   '20261227000002_create_tasks.sql',
   '20261228000001_create_room_summaries.sql',
   '20261228000002_guest_sessions.sql',
+  '20261228000003_slice2_floor_delivery.sql',
 ].map((name) =>
   readFileSync(new URL(`../../../supabase/migrations/${name}`, import.meta.url), 'utf8'),
 );
 
-const guestMigrationSql = migrations.at(-1) ?? '';
+const guestMigrationSql = migrations[4] ?? '';
 
 describeWithDatabase('PostgreSQL room store integration', () => {
   let adminPool: Pool;
@@ -208,7 +209,7 @@ describeWithDatabase('PostgreSQL room store integration', () => {
     });
     try {
       // Existing (pre-guest) schema + data.
-      for (const migration of migrations.slice(0, -1)) {
+      for (const migration of migrations.slice(0, 4)) {
         await legacyPool.query(migration);
       }
       const room = await legacyPool.query<{ id: string }>(

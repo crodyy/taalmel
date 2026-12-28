@@ -71,7 +71,7 @@ async function start(): Promise<void> {
   const env = loadEnv();
   const pool = createDatabasePool(env.DATABASE_URL);
   const roomStore = new PostgresRoomStore(pool);
-  const app = buildApp(env, { roomStore });
+  const app = buildApp(env, { roomStore, enableMessageWorker: true });
 
   registerShutdownHandlers(app);
 

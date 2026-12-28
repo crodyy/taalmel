@@ -69,6 +69,7 @@ export const sendMessageFieldsSchema = z
     clientId: memberIdSchema,
     text: z.string().trim().min(1).max(4000).optional(),
     durationSeconds: z.coerce.number().int().min(0).max(900).optional(),
+    turnToken: z.coerce.number().int().min(1).optional(),
   })
   .strict();
 

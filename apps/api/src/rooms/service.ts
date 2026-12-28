@@ -46,6 +46,31 @@ import {
 const MAX_ROOM_CODE_ATTEMPTS = 8;
 const GUEST_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const SOCKET_CREDENTIAL_TTL_MS = 5 * 60 * 1000;
+const FLOOR_LEASE_MS = 20000;
+const MAX_WORKER_ATTEMPTS = 3;
+
+function recordingFilename(contentType: string | null): string {
+  const subtype = (contentType ?? 'audio/webm').toLowerCase().split('/').pop() ?? 'webm';
+  const ext = subtype === 'mpeg' ? 'mp3' : subtype === 'x-wav' ? 'wav' : subtype;
+  return `recording.${ext}`;
+}
+
+async function mapLimit<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results: R[] = new Array<R>(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await fn(items[i]!);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
 
 function toFrontendLanguage(code: string | null, fallback: Language): Language {
   if (code === null) {
@@ -69,7 +94,35 @@ export interface SendMessageInput {
   text?: string;
   audio?: { buffer: Buffer; filename: string; contentType: string };
   durationSeconds?: number;
+  turnToken?: number;
 }
+
+export type Slice2MessageEvent =
+  | { type: 'state'; roomCode: string }
+  | {
+      type: 'rendition-failed';
+      roomCode: string;
+      memberId: string;
+      messageId: string;
+      language: Language;
+      errorCode: string;
+    };
+
+export type FloorAcquireResult =
+  | {
+      granted: true;
+      turnToken: number;
+      expiresAt: string;
+      revision: number;
+      previousExpired?: { memberId: string; turnToken: number };
+    }
+  | {
+      granted: false;
+      code: 'FLOOR_HELD';
+      holderMemberId: string;
+      expiresAt: string;
+      retryAfterMs: number;
+    };
 
 export interface JoinMemberResult {
   room: RoomRecord;
@@ -98,6 +151,7 @@ export interface SocketSession {
   roomCode: string;
   memberId: string;
   historyAfterSeq: number;
+  listeningLanguage: Language;
 }
 
 export interface GuestSessionResult {
@@ -111,6 +165,26 @@ export class RoomService {
   private readonly generateToken: () => string;
   private readonly sarvamClient: SarvamClientPort | null;
   private readonly now: () => number;
+  private messageEventHandler: ((event: Slice2MessageEvent) => void | Promise<void>) | null = null;
+  private processingPromise: Promise<{ processed: number }> | null = null;
+
+  setMessageEventHandler(handler: (event: Slice2MessageEvent) => void | Promise<void>): void {
+    this.messageEventHandler = handler;
+  }
+
+  private async emitMessageEvent(event: Slice2MessageEvent): Promise<void> {
+    if (this.messageEventHandler !== null) {
+      try {
+        await this.messageEventHandler(event);
+      } catch {
+        // Publisher failures must not lose durable worker progress.
+      }
+    }
+  }
+
+  private async touch(roomId: string): Promise<number> {
+    return this.store.bumpRevision(roomId);
+  }
 
   constructor(options: RoomServiceOptions) {
     this.store = options.store;
@@ -227,6 +301,7 @@ export class RoomService {
         historyAfterSeq: existing.historyAfterSeq,
         sessionTokenHash: hashSessionToken(rotatedToken),
       });
+      await this.touch(room.id);
       return {
         room,
         member: toMember(member),
@@ -257,6 +332,7 @@ export class RoomService {
       historyAfterSeq: await this.store.maxMessageSeq(room.id),
       sessionTokenHash: hashSessionToken(rawToken),
     });
+    await this.touch(room.id);
 
     return {
       room,
@@ -322,6 +398,7 @@ export class RoomService {
           language: input.language,
           role: input.role,
         });
+        await this.touch(room.id);
 
         return {
           room,
@@ -353,6 +430,7 @@ export class RoomService {
         role: input.role,
         sessionTokenHash,
       });
+      await this.touch(room.id);
 
       return {
         room,
@@ -407,6 +485,7 @@ export class RoomService {
     }
 
     const updated = await this.store.updateMember(input);
+    await this.touch(room.id);
 
     return {
       room,
@@ -423,7 +502,13 @@ export class RoomService {
       throw new AppError(403, 'FORBIDDEN', 'You can only leave on behalf of yourself');
     }
 
+    const floor = await this.store.getFloor(room.id);
+    if (floor !== null && floor.memberId === memberId) {
+      await this.store.releaseFloor(room.id, memberId, floor.turnToken);
+    }
+
     const left = await this.store.markMemberLeft(room.id, memberId);
+    await this.touch(room.id);
 
     if (left.leftAt === null) {
       throw new AppError(500, 'LEAVE_FAILED', 'Member leave was not persisted');
@@ -461,6 +546,7 @@ export class RoomService {
               roomCode: socketRoom.code,
               memberId: member.memberId,
               historyAfterSeq: member.historyAfterSeq,
+              listeningLanguage: member.listeningLanguage,
             },
           };
         }
@@ -480,8 +566,83 @@ export class RoomService {
         roomCode: authenticated.room.code,
         memberId: authenticated.member.memberId,
         historyAfterSeq: authenticated.member.historyAfterSeq,
+        listeningLanguage: authenticated.member.listeningLanguage,
       },
     };
+  }
+
+  async acquireFloor(
+    session: SocketSession,
+    clientRequestId?: string,
+  ): Promise<FloorAcquireResult> {
+    void clientRequestId;
+    const nowMs = this.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const expiresAt = new Date(nowMs + FLOOR_LEASE_MS).toISOString();
+    const previous = await this.store.getFloor(session.roomId);
+    const acquired = await this.store.acquireFloor(
+      session.roomId,
+      session.memberId,
+      expiresAt,
+      nowIso,
+    );
+    if (acquired === null) {
+      const current = await this.store.getFloor(session.roomId);
+      const retryAfterMs = current ? Math.max(0, new Date(current.expiresAt).getTime() - nowMs) : 0;
+      return {
+        granted: false,
+        code: 'FLOOR_HELD',
+        holderMemberId: current?.memberId ?? '',
+        expiresAt: current?.expiresAt ?? expiresAt,
+        retryAfterMs,
+      };
+    }
+    const revision = await this.touch(session.roomId);
+    const previousExpired =
+      previous !== null &&
+      previous.memberId !== session.memberId &&
+      new Date(previous.expiresAt).getTime() <= nowMs
+        ? { memberId: previous.memberId, turnToken: previous.turnToken }
+        : undefined;
+    return {
+      granted: true,
+      turnToken: acquired.turnToken,
+      expiresAt:
+        previous !== null &&
+        previous.memberId === session.memberId &&
+        previous.turnToken === acquired.turnToken
+          ? previous.expiresAt
+          : expiresAt,
+      revision,
+      ...(previousExpired !== undefined ? { previousExpired } : {}),
+    };
+  }
+
+  async releaseFloor(
+    session: SocketSession,
+    turnToken: number,
+    reason: 'released' | 'cancelled' = 'released',
+  ): Promise<{ released: boolean; revision: number; reason: string }> {
+    void reason;
+    const released = await this.store.releaseFloor(session.roomId, session.memberId, turnToken);
+    const revision = released
+      ? await this.touch(session.roomId)
+      : ((await this.store.findRoomById(session.roomId))?.revision ?? 0);
+    return { released, revision, reason };
+  }
+
+  async getFloor(code: string): Promise<{ memberId: string; expiresAt: string } | null> {
+    const room = await this.requireRoom(code);
+    const floor = await this.store.getFloor(room.id);
+    if (floor === null || new Date(floor.expiresAt).getTime() <= this.now()) {
+      return null;
+    }
+    return { memberId: floor.memberId, expiresAt: floor.expiresAt };
+  }
+
+  async getStateForRoom(code: string): Promise<RoomState> {
+    const room = await this.requireRoom(code);
+    return this.buildState(room, null);
   }
 
   async joinSocketRoom(
@@ -561,6 +722,8 @@ export class RoomService {
     state: RoomState;
     broadcastState: RoomState;
     duplicate: boolean;
+    messageId: string;
+    status: string;
   }> {
     const room = await this.requireRoom(code);
     const member = await this.requireSession(room, token);
@@ -572,104 +735,311 @@ export class RoomService {
         state: await this.buildState(room, member.memberId),
         broadcastState: await this.buildState(room, null),
         duplicate: true,
+        messageId: existing.id,
+        status: existing.status,
       };
     }
 
-    let sourceText = input.text?.trim() ?? '';
-    let sourceLanguage: Language = member.language;
+    const active = await this.store.listActiveMembers(room.id);
+    const eligibleLanguages = [
+      ...new Set(
+        active.filter((m) => m.memberId !== member.memberId).map((m) => m.listeningLanguage),
+      ),
+    ];
 
     if (input.audio !== undefined) {
-      if (this.sarvamClient === null) {
-        throw sarvamNotConfigured();
+      // Authorized-clip acceptance: persist pending work BEFORE transcription,
+      // consume the floor lease in the same store transaction, ack, then let
+      // the worker transcribe/translate/synthesize (see processPendingMessages).
+      if (input.turnToken === undefined) {
+        throw new AppError(409, 'STALE_TURN', 'A valid floor turn token is required to send audio');
       }
-      const transcription = await transcribeAudio(this.sarvamClient, {
-        audio: input.audio.buffer,
-        filename: input.audio.filename,
-        contentType: input.audio.contentType,
+      const floor = await this.store.getFloor(room.id);
+      if (
+        floor === null ||
+        floor.memberId !== member.memberId ||
+        floor.turnToken !== input.turnToken ||
+        new Date(floor.expiresAt).getTime() <= this.now()
+      ) {
+        throw new AppError(409, 'STALE_TURN', 'Your speaking turn is no longer valid');
+      }
+      const accepted = await this.store.acceptPendingMessage({
+        message: {
+          roomId: room.id,
+          clientId: input.clientId,
+          senderId: member.memberId,
+          sourceLanguage: member.listeningLanguage,
+          sourceText: '',
+          audio: input.audio.buffer,
+          audioContentType: input.audio.contentType,
+          durationSeconds: input.durationSeconds ?? null,
+          status: 'pending',
+          attempts: 0,
+        },
+        languages: eligibleLanguages,
+        floor: { roomId: room.id, memberId: member.memberId, turnToken: input.turnToken },
       });
-      sourceText = transcription.transcript.trim();
-      if (sourceText.length === 0) {
-        throw new AppError(400, 'EMPTY_TRANSCRIPT', 'No speech detected in the recording');
+      if (accepted === null) {
+        throw new AppError(409, 'STALE_TURN', 'Your speaking turn is no longer valid');
       }
-      sourceLanguage = toFrontendLanguage(transcription.languageCode, member.language);
+      const duplicate = accepted.status !== 'pending';
+      return {
+        roomCode: room.code,
+        state: await this.buildState(room, member.memberId),
+        broadcastState: await this.buildState(room, null),
+        duplicate,
+        messageId: accepted.id,
+        status: accepted.status,
+      };
     }
 
+    const sourceText = input.text?.trim() ?? '';
+    if (sourceText.length === 0) {
+      throw new AppError(400, 'EMPTY_MESSAGE', 'Provide message text or an audio file');
+    }
+    const sourceLanguage: Language = member.listeningLanguage;
     const stored = await this.store.insertMessage({
       roomId: room.id,
       clientId: input.clientId,
       senderId: member.memberId,
       sourceLanguage,
       sourceText,
-      audio: input.audio?.buffer ?? null,
-      audioContentType: input.audio?.contentType ?? null,
+      audio: null,
+      audioContentType: null,
       durationSeconds: input.durationSeconds ?? null,
+      status: 'ready',
+      attempts: 0,
     });
 
-    const active = await this.store.listActiveMembers(room.id);
-    const targets = [...new Set(active.map((m) => m.language))];
-    for (const language of targets) {
-      let text = sourceText;
-      if (language !== sourceLanguage && this.sarvamClient !== null) {
-        try {
-          text = (
-            await translateText(this.sarvamClient, {
-              text: sourceText,
-              sourceLanguageCode: sourceLanguage,
-              targetLanguageCode: language,
-              style: 'formal',
-            })
-          ).translatedText;
-        } catch {
-          // fall back to source text for this rendition
-          text = sourceText;
-        }
-      }
-      let audio: Buffer | null = null;
-      if (this.sarvamClient !== null && text.length > 0) {
-        try {
-          audio = (
-            await synthesizeSpeech(this.sarvamClient, {
-              text,
-              languageCode: language,
-              speaker: ttsSpeakerFor(language),
-            })
-          ).audio;
-        } catch {
-          // text-only rendition; frontend falls back to speechSynthesis
-          audio = null;
-        }
-      }
-      await this.store.insertRendition({ messageId: stored.id, language, text, audio });
-    }
+    await mapLimit(eligibleLanguages, 3, async (language) => {
+      const out = await this.renderLanguage(sourceText, sourceLanguage, language);
+      await this.store.upsertRendition({
+        messageId: stored.id,
+        language,
+        text: out.text,
+        textLanguage: out.textLanguage,
+        status: out.status,
+        audio: out.audio,
+      });
+      return out;
+    });
 
-    // Best-effort task draft extraction; the UI also offers manual creation.
-    if (this.sarvamClient !== null && sourceText.length > 0) {
-      try {
-        const draft = await extractTaskDraft(this.sarvamClient, {
-          transcript: sourceText,
-          sourceLanguageCode: sourceLanguage,
-        });
-        if (draft.isActionable) {
-          await this.store.insertTask({
-            roomId: room.id,
-            sourceMessageId: stored.id,
-            createdBy: member.memberId,
-            action: draft.action ?? '',
-            location: draft.location ?? '',
-            headcount: Math.min(50, Math.max(1, draft.headcount ?? 1)),
-          });
-        }
-      } catch {
-        // manual "+ Create request" remains available in the UI
-      }
-    }
+    await this.extractDraftIfAny({
+      roomId: room.id,
+      messageId: stored.id,
+      createdBy: member.memberId,
+      sourceText,
+      sourceLanguage,
+    });
+    await this.touch(room.id);
 
     return {
       roomCode: room.code,
       state: await this.buildState(room, member.memberId),
       broadcastState: await this.buildState(room, null),
       duplicate: false,
+      messageId: stored.id,
+      status: 'ready',
     };
+  }
+
+  private async extractDraftIfAny(input: {
+    roomId: string;
+    messageId: string;
+    createdBy: string;
+    sourceText: string;
+    sourceLanguage: Language;
+  }): Promise<void> {
+    // Best-effort task draft extraction; the UI also offers manual creation.
+    // Kept off the delivery path: callers invoke it after renditions settle.
+    if (this.sarvamClient === null || input.sourceText.length === 0) {
+      return;
+    }
+    try {
+      const draft = await extractTaskDraft(this.sarvamClient, {
+        transcript: input.sourceText,
+        sourceLanguageCode: input.sourceLanguage,
+      });
+      if (draft.isActionable) {
+        await this.store.insertTask({
+          roomId: input.roomId,
+          sourceMessageId: input.messageId,
+          createdBy: input.createdBy,
+          action: draft.action ?? '',
+          location: draft.location ?? '',
+          headcount: Math.min(50, Math.max(1, draft.headcount ?? 1)),
+        });
+      }
+    } catch {
+      // manual "+ Create request" remains available in the UI
+    }
+  }
+
+  private async renderLanguage(
+    sourceText: string,
+    sourceLanguage: Language,
+    language: Language,
+  ): Promise<{
+    text: string;
+    textLanguage: Language;
+    status: string;
+    audio: Buffer | null;
+    errorCode?: string;
+  }> {
+    let text = sourceText;
+    let textLanguage: Language;
+    if (language !== sourceLanguage) {
+      if (this.sarvamClient === null) {
+        return {
+          text: sourceText,
+          textLanguage: sourceLanguage,
+          status: 'text_ready',
+          audio: null,
+          errorCode: 'TRANSLATE_FAILED',
+        };
+      }
+      try {
+        text = (
+          await translateText(this.sarvamClient, {
+            text: sourceText,
+            sourceLanguageCode: sourceLanguage,
+            targetLanguageCode: language,
+            style: 'formal',
+          })
+        ).translatedText;
+        textLanguage = language;
+      } catch {
+        return {
+          text: sourceText,
+          textLanguage: sourceLanguage,
+          status: 'text_ready',
+          audio: null,
+          errorCode: 'TRANSLATE_FAILED',
+        };
+      }
+    } else {
+      textLanguage = language;
+    }
+    if (this.sarvamClient === null || text.length === 0) {
+      return { text, textLanguage, status: 'text_ready', audio: null };
+    }
+    try {
+      const audio = (
+        await synthesizeSpeech(this.sarvamClient, {
+          text,
+          languageCode: language,
+          speaker: ttsSpeakerFor(language),
+        })
+      ).audio;
+      return { text, textLanguage, status: 'ready', audio };
+    } catch {
+      return {
+        text,
+        textLanguage,
+        status: 'text_ready',
+        audio: null,
+        errorCode: 'SYNTHESIS_FAILED',
+      };
+    }
+  }
+
+  async processPendingMessages(limit = 5): Promise<{ processed: number }> {
+    if (this.processingPromise !== null) {
+      return this.processingPromise;
+    }
+    this.processingPromise = this.runProcessPendingMessages(limit).finally(() => {
+      this.processingPromise = null;
+    });
+    return this.processingPromise;
+  }
+
+  private async runProcessPendingMessages(limit = 5): Promise<{ processed: number }> {
+    const claimed = await this.store.claimPendingMessages(limit);
+    let processed = 0;
+    for (const msg of claimed) {
+      const room = await this.store.findRoomById(msg.roomId);
+      if (room === null) {
+        continue;
+      }
+      let sourceLanguage: Language = msg.sourceLanguage;
+      let sourceText = msg.sourceText;
+      try {
+        if (this.sarvamClient === null || msg.audio === null) {
+          throw new Error('audio or sarvam unavailable');
+        }
+        const transcription = await transcribeAudio(this.sarvamClient, {
+          audio: msg.audio,
+          filename: recordingFilename(msg.audioContentType),
+          contentType: msg.audioContentType ?? 'audio/webm',
+        });
+        sourceText = transcription.transcript.trim();
+        if (sourceText.length === 0) {
+          throw new Error('empty transcript');
+        }
+        const sender = await this.store.findMember(msg.roomId, msg.senderId);
+        sourceLanguage = toFrontendLanguage(
+          transcription.languageCode,
+          sender?.listeningLanguage ?? 'en',
+        );
+      } catch {
+        const status = msg.attempts >= MAX_WORKER_ATTEMPTS ? 'failed' : 'pending';
+        await this.store.updateMessageTranscription(msg.id, sourceLanguage, sourceText, status);
+        await this.touch(room.id);
+        await this.emitMessageEvent({ type: 'state', roomCode: room.code });
+        continue;
+      }
+      await this.store.updateMessageTranscription(msg.id, sourceLanguage, sourceText, 'ready');
+      await this.touch(room.id);
+      await this.emitMessageEvent({ type: 'state', roomCode: room.code });
+
+      const pending = (await this.store.listRenditionStatuses(msg.id)).filter(
+        (r) => r.status === 'pending' || r.status === 'translating' || r.status === 'synthesizing',
+      );
+      await mapLimit(pending, 3, async (r) => {
+        await this.store.upsertRendition({
+          messageId: msg.id,
+          language: r.language,
+          text: sourceText,
+          textLanguage: r.language,
+          status: 'translating',
+          audio: null,
+        });
+        const out = await this.renderLanguage(sourceText, sourceLanguage, r.language);
+        await this.store.upsertRendition({
+          messageId: msg.id,
+          language: r.language,
+          text: out.text,
+          textLanguage: out.textLanguage,
+          status: out.status,
+          audio: out.audio,
+        });
+        await this.touch(room.id);
+        await this.emitMessageEvent({ type: 'state', roomCode: room.code });
+        if (out.errorCode === 'TRANSLATE_FAILED') {
+          await this.emitMessageEvent({
+            type: 'rendition-failed',
+            roomCode: room.code,
+            memberId: msg.senderId,
+            messageId: msg.id,
+            language: r.language,
+            errorCode: out.errorCode,
+          });
+        }
+        return out;
+      });
+
+      await this.extractDraftIfAny({
+        roomId: room.id,
+        messageId: msg.id,
+        createdBy: msg.senderId,
+        sourceText,
+        sourceLanguage,
+      });
+      await this.touch(room.id);
+      await this.emitMessageEvent({ type: 'state', roomCode: room.code });
+      processed += 1;
+    }
+    return { processed };
   }
 
   async getMessageAudio(
@@ -880,6 +1250,7 @@ export class RoomService {
       location: input.location ?? '',
       headcount: input.headcount ?? 1,
     });
+    await this.touch(room.id);
     return this.taskResult(room, member.memberId, task.id);
   }
 
@@ -915,6 +1286,7 @@ export class RoomService {
       }
     }
     await this.store.updateTask(taskId, patch);
+    await this.touch(room.id);
     return this.taskResult(room, member.memberId, taskId);
   }
 
@@ -934,6 +1306,7 @@ export class RoomService {
     if (updated === null || updated.status !== 'published') {
       throw new AppError(409, 'TASK_NOT_OPEN', 'This task is not open for responses');
     }
+    await this.touch(room.id);
     return this.taskResult(room, member.memberId, taskId);
   }
 
@@ -941,23 +1314,53 @@ export class RoomService {
     room: RoomRecord,
     viewerMemberId: string | null = null,
   ): Promise<RoomState> {
+    const fresh = (await this.store.findRoomById(room.id)) ?? room;
     let afterSeq = 0;
+    let viewer: StoredMember | null = null;
     if (viewerMemberId !== null) {
-      const viewer = await this.store.findMember(room.id, viewerMemberId);
+      viewer = await this.store.findMember(room.id, viewerMemberId);
       afterSeq = viewer?.historyAfterSeq ?? 0;
     }
-    const [members, messages, tasks] = await Promise.all([
+    const [members, rawMessages, tasks] = await Promise.all([
       this.store.listActiveMembers(room.id),
       this.store.listMessages(room.id, afterSeq),
       this.store.listTasks(room.id, viewerMemberId),
     ]);
 
+    const messages =
+      viewer === null
+        ? rawMessages
+        : rawMessages.map((m) => {
+            const isSender = m.senderId === viewer.memberId;
+            return {
+              ...m,
+              renditions: m.renditions.filter((r) => r.language === viewer.listeningLanguage),
+              ...(isSender
+                ? {
+                    renditionStatuses: m.renditions.map((r) => ({
+                      language: r.language,
+                      status: r.status,
+                    })),
+                  }
+                : {}),
+            };
+          });
+
+    const floor =
+      fresh.floorMemberId !== null &&
+      fresh.floorExpiresAt !== null &&
+      new Date(fresh.floorExpiresAt).getTime() > this.now()
+        ? { memberId: fresh.floorMemberId, expiresAt: fresh.floorExpiresAt }
+        : null;
+
     return {
-      code: room.code,
-      name: room.name,
+      code: fresh.code,
+      name: fresh.name,
       members: members.map(toMember),
       messages,
       tasks,
+      revision: fresh.revision,
+      floor,
     };
   }
 }

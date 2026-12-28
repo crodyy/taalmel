@@ -10,6 +10,25 @@ const LOCALES: Record<string, string> = {
   kn: "kn-IN", ml: "ml-IN", pa: "pa-IN", or: "or-IN", en: "en-IN",
 };
 
+export function renditionStatusLabel(status: string): string {
+  switch (status) {
+    case "pending":
+    case "translating":
+      return "Translating…";
+    case "synthesizing":
+      return "Synthesizing…";
+    case "ready":
+    case "sent":
+      return "Ready";
+    case "text_ready":
+      return "Original text";
+    case "failed":
+      return "Failed";
+    default:
+      return status;
+  }
+}
+
 export function speak(text: string, language: string) {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
   window.speechSynthesis.cancel();
@@ -36,13 +55,24 @@ export default function MessageItem({ message, members, me, onCreateTask, resolv
   const mine = message.renditions.find((r) => r.language === me.language);
   const others = message.renditions.filter((r) => r.language !== me.language);
   const primaryText = mine?.text ?? message.sourceText;
+  // True language of the primary text (source language when translation failed).
+  const primaryLanguage = mine?.textLanguage ?? mine?.language ?? message.sourceLanguage;
   const showOriginalLine = message.sourceText && message.sourceText !== primaryText;
+  const chipStatus = mine?.status ?? message.status;
+  const chipLabel =
+    chipStatus === "transcribing"
+      ? "Translating…"
+      : renditionStatusLabel(chipStatus);
+  const chipClass =
+    chipStatus === "ready" || chipStatus === "sent" || chipStatus === "text_ready"
+      ? "chip--sent"
+      : `chip--${chipStatus}`;
 
   const play = async (which: "mine" | "original") => {
     setPlaying(which);
     const speakFallback = () => {
       if (which === "original") speak(message.sourceText, message.sourceLanguage);
-      else speak(primaryText, mine?.language ?? message.sourceLanguage);
+      else speak(primaryText, primaryLanguage);
     };
     try {
       if (resolveAudioUrl && which === "original" && message.hasAudio) {
@@ -70,18 +100,30 @@ export default function MessageItem({ message, members, me, onCreateTask, resolv
           <time className="muted">
             {new Date(message.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
           </time>
-          <span className={`chip chip--${message.status}`}>
-            {message.status === "pending" ? "Translating…" : message.status === "sent" ? "Ready" : "Failed"}
-          </span>
+          <span className={`chip ${chipClass}`}>{chipLabel}</span>
         </header>
 
-        {message.status === "pending" && !message.sourceText ? (
+        {(message.status === "pending" || message.status === "transcribing") && !message.sourceText ? (
           <p className="message__text">Listening and translating…</p>
         ) : (
           <>
             <p className="message__text">{primaryText}</p>
+            {mine && (
+              <p className="message__original muted">
+                {LANGUAGE_NAMES[primaryLanguage]}
+                {mine.status === "text_ready" ? " · original text" : ""}
+              </p>
+            )}
             {showOriginalLine && <p className="message__original muted">{message.sourceText}</p>}
           </>
+        )}
+
+        {message.renditionStatuses && message.renditionStatuses.length > 0 && (
+          <p className="message__original muted">
+            {message.renditionStatuses
+              .map((s) => `${LANGUAGE_NAMES[s.language] ?? s.language}: ${renditionStatusLabel(s.status)}`)
+              .join(" · ")}
+          </p>
         )}
 
         <div className="row">
@@ -93,7 +135,7 @@ export default function MessageItem({ message, members, me, onCreateTask, resolv
               <PlayIcon width={13} height={13} /> {playing === "original" ? "Playing…" : "Play original"}
             </button>
           )}
-          {own && !message.taskId && message.status === "sent" && onCreateTask && (
+          {own && !message.taskId && (message.status === "sent" || message.status === "ready") && onCreateTask && (
             <button type="button" className="btn btn--small btn--ghost" onClick={() => onCreateTask(message)}>
               + Create request
             </button>
@@ -103,19 +145,23 @@ export default function MessageItem({ message, members, me, onCreateTask, resolv
         {others.length > 0 && (
           <details className="message__others">
             <summary>Other languages ({others.length})</summary>
-            {others.map((r) => (
+            {others.map((r) => {
+              const textLang = r.textLanguage ?? r.language;
+              return (
               <p key={r.language} className="muted">
-                <strong>{LANGUAGE_NAMES[r.language]}:</strong> {r.text}{" "}
+                <strong>{LANGUAGE_NAMES[textLang]}:</strong> {r.text}{" "}
+                {r.status && <span>({renditionStatusLabel(r.status)})</span>}{" "}
                 <button
                   type="button"
                   className="linkbtn"
-                  aria-label={`Play ${LANGUAGE_NAMES[r.language]}`}
-                  onClick={() => speak(r.text, r.language)}
+                  aria-label={`Play ${LANGUAGE_NAMES[textLang]}`}
+                  onClick={() => speak(r.text, textLang)}
                 >
                   <PlayIcon width={13} height={13} />
                 </button>
               </p>
-            ))}
+              );
+            })}
           </details>
         )}
       </article>

@@ -19,13 +19,29 @@ export interface Profile {
   role: Role;
 }
 
-export type MessageStatus = "pending" | "sent" | "failed";
+export type MessageStatus = "pending" | "transcribing" | "sent" | "ready" | "failed";
+
+export type RenditionStatus =
+  | "pending"
+  | "translating"
+  | "synthesizing"
+  | "ready"
+  | "text_ready"
+  | "failed";
 
 export interface Rendition {
   language: Language;
   text: string;
   /** speech audio ready (TTS asset exists; placeholder until the messaging milestone). */
   audioReady: boolean;
+  status?: RenditionStatus;
+  /** True language of `text` (source language when translation failed → `text_ready`). */
+  textLanguage?: Language;
+}
+
+export interface RenditionStatusEntry {
+  language: Language;
+  status: string;
 }
 
 export interface Message {
@@ -40,6 +56,8 @@ export interface Message {
   /** seconds, when sent via microphone */
   duration?: number;
   renditions: Rendition[];
+  /** Sender-only per-language rendition statuses (no other-language text/audio). */
+  renditionStatuses?: RenditionStatusEntry[];
   taskId?: string;
 }
 
@@ -68,6 +86,9 @@ export interface RoomState {
   members: Member[];
   messages: Message[];
   tasks: Task[];
+  /** Monotonic per-room counter; clients discard states older than the last seen. */
+  revision?: number;
+  floor?: { memberId: string; expiresAt: string } | null;
 }
 
 export interface RoomSummary {

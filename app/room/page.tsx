@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import type { Language, Member, Message, RoomState, Task } from '@/lib/types';
 import { LANGUAGES, LANGUAGE_NAMES } from '@/lib/types';
@@ -48,6 +48,23 @@ function RoomInner() {
   const audioRequestRef = useRef(0);
   const autoPlayRef = useRef(false);
   const mountedRef = useRef(true);
+  const lastRevisionRef = useRef(-1);
+  const [floorHolderId, setFloorHolderId] = useState<string | null>(null);
+  const [renditionFailures, setRenditionFailures] = useState<
+    { key: string; language: Language; messageId: string }[]
+  >([]);
+
+  /** Revision guard: drop states older than the last one applied; sync floor holder. */
+  const applyState = useCallback((next: RoomState) => {
+    if (typeof next.revision === 'number') {
+      if (next.revision < lastRevisionRef.current) return;
+      lastRevisionRef.current = next.revision;
+    }
+    if (next.floor !== undefined) {
+      setFloorHolderId(next.floor?.memberId ?? null);
+    }
+    setRoom(next);
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -95,6 +112,9 @@ function RoomInner() {
     setRoom(null);
     setError('');
     setStatus('connecting');
+    lastRevisionRef.current = -1;
+    setFloorHolderId(null);
+    setRenditionFailures([]);
 
     let active = true;
     let unsubscribe = () => {};
@@ -103,16 +123,38 @@ function RoomInner() {
       try {
         const state = await transport.load(code);
         if (!active) return;
-        setRoom(state);
+        applyState(state);
         unsubscribe = transport.subscribe(
           code,
           (next) => {
             if (!active) return;
-            setRoom(next);
+            applyState(next);
           },
           {
             onStatus: (next) => {
               if (active) setStatus(next);
+            },
+            onFloor: (event) => {
+              if (!active) return;
+              if (event.revision > lastRevisionRef.current) {
+                lastRevisionRef.current = event.revision;
+              }
+              if (event.kind === 'granted') {
+                setFloorHolderId(event.memberId);
+              } else {
+                setFloorHolderId((prev) => (prev === event.memberId ? null : prev));
+              }
+            },
+            onRenditionFailed: (event) => {
+              if (!active) return;
+              setRenditionFailures((prev) => [
+                ...prev,
+                {
+                  key: `${event.messageId}:${event.language}:${prev.length}`,
+                  language: event.language,
+                  messageId: event.messageId,
+                },
+              ]);
             },
             onError: (message, errCode) => {
               if (!active) return;
@@ -141,7 +183,7 @@ function RoomInner() {
       active = false;
       unsubscribe();
     };
-  }, [code, router]);
+  }, [code, router, applyState]);
 
   const visibleMessages = useMemo(() => {
     if (!room) return [];
@@ -235,7 +277,7 @@ function RoomInner() {
         location: /gate/i.test(message.sourceText) ? 'Main gate' : '',
         headcount: 2,
       })
-      .then(setRoom)
+      .then(applyState)
       .catch((err) => setError(apiErrorMessage(err)));
   };
 
@@ -319,34 +361,55 @@ function RoomInner() {
       onUpdate={(t) => {
         void transport
           .updateTask(code, t)
-          .then(setRoom)
+          .then(applyState)
           .catch((err) => setError(apiErrorMessage(err)));
       }}
       onRespond={(action) => {
         void transport
           .respond(code, activeTask.id, me.id, action)
-          .then(setRoom)
+          .then(applyState)
           .catch((err) => setError(apiErrorMessage(err)));
       }}
     />
   ) : null;
 
+  const floorHolder = floorHolderId
+    ? room.members.find((m) => m.id === floorHolderId) ?? null
+    : null;
+
   const membersCard = (
     <section className="members-card" aria-label="In this channel">
       <h2>In this channel</h2>
       <ul className="members">
-        {room.members.map((m) => (
+        {room.members.map((m) => {
+          const speaking = m.id === floorHolderId;
+          return (
           <li key={m.id}>
-            <CharacterAvatar kind={m.language} size={42} />
+            <span
+              style={{
+                display: 'inline-flex',
+                borderRadius: '50%',
+                flex: 'none',
+                boxShadow: speaking ? '0 0 0 3px var(--accent)' : undefined,
+              }}
+            >
+              <CharacterAvatar kind={m.language} size={42} />
+            </span>
             <span className="who">
               <strong>
                 {m.name}
                 {m.id === me.id ? ' (you)' : ''}
               </strong>
-              <span className="muted">{LANGUAGE_NAMES[m.language]}</span>
+              <span className="muted">
+                {LANGUAGE_NAMES[m.language]}
+                {speaking && (
+                  <span style={{ color: 'var(--accent)', fontWeight: 600 }}> · speaking</span>
+                )}
+              </span>
             </span>
           </li>
-        ))}
+          );
+        })}
       </ul>
     </section>
   );
@@ -420,6 +483,43 @@ function RoomInner() {
             {error || connectionNote}
           </p>
         )}
+
+        {floorHolder && (
+          <p
+            role="status"
+            style={{
+              marginTop: 10,
+              marginBottom: 0,
+              color: 'var(--accent)',
+              fontWeight: 600,
+            }}
+          >
+            {floorHolder.id === me.id ? 'You are' : `${floorHolder.name} is`} speaking
+          </p>
+        )}
+
+        {renditionFailures.map((failure) => (
+          <p
+            key={failure.key}
+            role="alert"
+            style={{
+              marginTop: 10,
+              marginBottom: 0,
+              color: 'var(--accent)',
+              fontWeight: 600,
+            }}
+          >
+            Translation to {LANGUAGE_NAMES[failure.language] ?? failure.language} failed — listeners
+            see the original text.{' '}
+            <button
+              type="button"
+              className="linkbtn"
+              onClick={() => setRenditionFailures((prev) => prev.filter((f) => f.key !== failure.key))}
+            >
+              Dismiss
+            </button>
+          </p>
+        ))}
 
         <div className="searchbox" style={{ marginTop: 14 }}>
           <input
@@ -539,18 +639,24 @@ function RoomInner() {
         </div>
 
         <TalkBar
+          roomCode={code}
+          members={room.members}
           listeningLanguage={LANGUAGE_NAMES[me.language]}
           onSendText={(text) => {
             void transport
               .sendMessage(code, me, { text })
-              .then(setRoom)
+              .then(applyState)
               .catch((err) => setError(apiErrorMessage(err)));
           }}
-          onSendVoice={(audio, duration) => {
-            void transport
-              .sendMessage(code, me, { audio, duration })
-              .then(setRoom)
-              .catch((err) => setError(apiErrorMessage(err)));
+          onSendVoice={async (audio, duration, meta) => {
+            // No catch here: TalkBar owns retry (same clientId, fresh floor token).
+            const state = await transport.sendMessage(code, me, {
+              audio,
+              duration,
+              clientId: meta.clientId,
+              turnToken: meta.turnToken,
+            });
+            applyState(state);
           }}
         />
       </div>
