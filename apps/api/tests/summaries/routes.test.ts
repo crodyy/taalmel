@@ -337,11 +337,12 @@ describe('POST /api/v1/rooms/:code/summary', () => {
       expect(hindiSummary.language).toBe('hi');
       expect(hindiSummary.cached).toBe(false);
       expect(hindiSummary.summaryId).not.toBe(first.summaryId);
-      expect(mock.completionsV2).toHaveBeenCalledTimes(2);
+      // Canonical English is generated once and shared; Hindi only translates.
+      expect(mock.completionsV2).toHaveBeenCalledTimes(1);
       expect(mock.translate).toHaveBeenCalledTimes(1);
       expect(hindiSummary.text).toContain('[hi-IN]');
 
-      // Each language has its own cached entry.
+      // Each language has its own cached entry, off the shared canonical.
       const hindiCached = await summarize(app, code, hindi.token);
       expect(hindiCached.cached).toBe(true);
       expect(hindiCached.summaryId).toBe(hindiSummary.summaryId);
@@ -581,6 +582,129 @@ describe('POST /api/v1/rooms/:code/summaries/:summaryId/audio', () => {
       expect(retry.statusCode).toBe(200);
       expect(retry.rawPayload.equals(Buffer.from('RIFF-test-wav'))).toBe(true);
       expect(mock.convert).toHaveBeenCalledTimes(2);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('shares one canonical English generation across en/te/hi and reuses cached translations', async () => {
+    const mock = createMockSarvamClient({ completionsV2: summaryCompletions() });
+    const { app } = createTestContext({}, { sarvamClient: mock.client });
+
+    try {
+      const code = await createRoom(app);
+      const english = await joinMember(app, code, { name: 'Asha', language: 'en' });
+      const telugu = await joinMember(app, code, { name: 'Teja', language: 'te' });
+      const hindi = await joinMember(app, code, { name: 'Riya', language: 'hi' });
+      await sendMessage(app, code, english.token, 'Stage decoration must finish by 5pm.');
+      clearSarvamMock(mock);
+
+      const en = await summarize(app, code, english.token);
+      expect(en.language).toBe('en');
+      expect(mock.completionsV2).toHaveBeenCalledTimes(1);
+      expect(mock.translate).not.toHaveBeenCalled();
+
+      const te = await summarize(app, code, telugu.token);
+      expect(te.language).toBe('te');
+      expect(te.text).toContain('[te-IN]');
+      expect(mock.completionsV2).toHaveBeenCalledTimes(1);
+      expect(mock.translate).toHaveBeenCalledTimes(1);
+
+      const hi = await summarize(app, code, hindi.token);
+      expect(hi.language).toBe('hi');
+      expect(hi.text).toContain('[hi-IN]');
+      expect(mock.completionsV2).toHaveBeenCalledTimes(1);
+      expect(mock.translate).toHaveBeenCalledTimes(2);
+
+      // Repeats reuse the canonical generation and each cached translation.
+      const en2 = await summarize(app, code, english.token);
+      const te2 = await summarize(app, code, telugu.token);
+      const hi2 = await summarize(app, code, hindi.token);
+      expect(en2.cached).toBe(true);
+      expect(te2.cached).toBe(true);
+      expect(hi2.cached).toBe(true);
+      expect(te2.summaryId).toBe(te.summaryId);
+      expect(hi2.summaryId).toBe(hi.summaryId);
+      expect(mock.completionsV2).toHaveBeenCalledTimes(1);
+      expect(mock.translate).toHaveBeenCalledTimes(2);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('never caches invalid model output; a later valid response generates and caches normally', async () => {
+    let invalid = true;
+    const completionsV2 = vi.fn(async (request: { messages: Array<{ content: string }> }) => {
+      const userPrompt = request.messages[1]?.content ?? '';
+      const ids = [...userPrompt.matchAll(/- id: ([^ |]+)/g)].map((match) => match[1] ?? '');
+      return chatCompletion(
+        JSON.stringify({
+          headline: 'Crew catch-up',
+          overview: invalid ? 'x'.repeat(501) : 'Recent room updates.',
+          key_updates: [],
+          decisions: [],
+          action_items: [],
+          source_message_ids: ids,
+        }),
+      );
+    });
+    const mock = createMockSarvamClient({ completionsV2 });
+    const { app } = createTestContext({}, { sarvamClient: mock.client });
+
+    try {
+      const code = await createRoom(app);
+      const member = await joinMember(app, code, { name: 'Asha', language: 'en' });
+      await sendMessage(app, code, member.token, 'Stage decoration must finish by 5pm.');
+      clearSarvamMock(mock);
+
+      const rejected = await app.inject({
+        method: 'POST',
+        url: `/api/v1/rooms/${code}/summary`,
+        headers: auth(member.token),
+      });
+      expect(rejected.statusCode).toBe(502);
+      expect(rejected.json<{ code: string }>().code).toBe('SUMMARY_INVALID_SCHEMA');
+
+      invalid = false;
+      const recovered = await summarize(app, code, member.token);
+      expect(recovered.cached).toBe(false);
+      expect(recovered.text).toContain('Crew catch-up');
+
+      const cached = await summarize(app, code, member.token);
+      expect(cached.cached).toBe(true);
+      expect(cached.summaryId).toBe(recovered.summaryId);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('falls back to the readable English recap when translation fails, without caching the failure', async () => {
+    const mock = createMockSarvamClient({ completionsV2: summaryCompletions() });
+    const { app } = createTestContext({}, { sarvamClient: mock.client });
+
+    try {
+      const code = await createRoom(app);
+      const english = await joinMember(app, code, { name: 'Asha', language: 'en' });
+      const telugu = await joinMember(app, code, { name: 'Teja', language: 'te' });
+      await sendMessage(app, code, english.token, 'Stage decoration must finish by 5pm.');
+      clearSarvamMock(mock);
+
+      const en = await summarize(app, code, english.token);
+      expect(en.language).toBe('en');
+
+      mock.translate.mockRejectedValueOnce(new Error('translate down'));
+      const fallback = await summarize(app, code, telugu.token);
+      expect(fallback.language).toBe('en');
+      expect(fallback.text).toBe(en.text);
+      expect(fallback.summaryId).toBe(en.summaryId);
+
+      // Failure was not cached: the next Telugu request translates successfully.
+      const translated = await summarize(app, code, telugu.token);
+      expect(translated.language).toBe('te');
+      expect(translated.text).toContain('[te-IN]');
+      expect(translated.cached).toBe(false);
+      expect(mock.completionsV2).toHaveBeenCalledTimes(1);
+      expect(mock.translate).toHaveBeenCalledTimes(2);
     } finally {
       await app.close();
     }

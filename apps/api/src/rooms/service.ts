@@ -8,12 +8,15 @@ import { sarvamNotConfigured } from '../sarvam/errors.js';
 import { ttsSpeakerFor } from '../sarvam/speakers.js';
 import {
   SUMMARY_WINDOW_MINUTES,
+  assertSpeechLength,
   buildSummaryFingerprint,
+  emptyActivityText,
   generateSummaryText,
+  localizeSummary,
   selectRecentMessages,
   selectRelevantTasks,
 } from '../summaries/service.js';
-import type { RoomSummaryResponse } from '../summaries/types.js';
+import type { RoomSummaryResponse, SummaryInvalidInfo } from '../summaries/types.js';
 import {
   generateRoomCode,
   generateSessionToken,
@@ -87,6 +90,7 @@ export interface RoomServiceOptions {
   generateToken?: () => string;
   sarvamClient?: SarvamClientPort | null;
   now?: () => number;
+  logger?: { warn: (obj: Record<string, unknown>, msg?: string) => void };
 }
 
 export interface SendMessageInput {
@@ -165,6 +169,7 @@ export class RoomService {
   private readonly generateToken: () => string;
   private readonly sarvamClient: SarvamClientPort | null;
   private readonly now: () => number;
+  private readonly logger: RoomServiceOptions['logger'];
   private messageEventHandler: ((event: Slice2MessageEvent) => void | Promise<void>) | null = null;
   private processingPromise: Promise<{ processed: number }> | null = null;
 
@@ -192,6 +197,7 @@ export class RoomService {
     this.generateToken = options.generateToken ?? generateSessionToken;
     this.sarvamClient = options.sarvamClient ?? null;
     this.now = options.now ?? Date.now;
+    this.logger = options.logger;
   }
 
   async close(): Promise<void> {
@@ -1105,39 +1111,119 @@ export class RoomService {
 
     const selectedMessages = selectRecentMessages(messages, nowMs, windowMinutes);
     const relevantTasks = selectRelevantTasks(tasks);
+    // Language-independent fingerprint: one canonical English recap per input
+    // batch; translations are cached per language off the same fingerprint.
     const fingerprint = buildSummaryFingerprint({
       messages: selectedMessages,
       tasks: relevantTasks,
       members,
-      language: targetLanguage,
       windowMinutes,
     });
 
-    const cached = await this.store.findSummary(room.id, targetLanguage, windowMinutes);
-    if (cached !== null && cached.fingerprint === fingerprint) {
-      return this.filterSummaryForViewer(this.toSummaryResponse(cached, true), member, messages);
+    const onInvalidSummary = (info: SummaryInvalidInfo): void => {
+      // Field + rule only — never log transcripts or recap text.
+      this.logger?.warn(
+        {
+          event: 'summary_invalid_output',
+          code: info.code,
+          field: info.field,
+          rule: info.rule,
+          attempt: info.attempt,
+        },
+        'Summary model output failed validation',
+      );
+    };
+
+    // Empty room: deterministic localized template, no provider calls.
+    if (selectedMessages.length === 0 && relevantTasks.length === 0) {
+      const cached = await this.store.findSummary(room.id, targetLanguage, windowMinutes);
+      if (cached !== null && cached.fingerprint === fingerprint) {
+        return this.filterSummaryForViewer(this.toSummaryResponse(cached, true), member, messages);
+      }
+      const stored = await this.store.upsertSummary({
+        roomId: room.id,
+        language: targetLanguage,
+        windowMinutes,
+        fingerprint,
+        summaryText: emptyActivityText(targetLanguage, windowMinutes),
+        sourceMessageIds: [],
+        sourceMessageCount: 0,
+      });
+      return this.filterSummaryForViewer(this.toSummaryResponse(stored, false), member, messages);
     }
 
-    const generated = await generateSummaryText({
-      client: this.sarvamClient,
-      messages: selectedMessages,
-      tasks: relevantTasks,
-      members,
-      language: targetLanguage,
-      windowMinutes,
-    });
+    // Canonical English recap: generated once per fingerprint, then shared.
+    const existingCanonical = await this.store.findSummary(room.id, 'en', windowMinutes);
+    let canonical: StoredSummary;
+    let canonicalCached: boolean;
+    if (existingCanonical !== null && existingCanonical.fingerprint === fingerprint) {
+      canonical = existingCanonical;
+      canonicalCached = true;
+    } else {
+      const generated = await generateSummaryText({
+        client: this.sarvamClient,
+        messages: selectedMessages,
+        tasks: relevantTasks,
+        members,
+        language: 'en',
+        windowMinutes,
+        onInvalidSummary,
+      });
+      canonical = await this.store.upsertSummary({
+        roomId: room.id,
+        language: 'en',
+        windowMinutes,
+        fingerprint,
+        summaryText: generated.text,
+        sourceMessageIds: generated.sourceMessageIds,
+        sourceMessageCount: generated.sourceMessageCount,
+      });
+      canonicalCached = false;
+    }
 
-    const stored = await this.store.upsertSummary({
-      roomId: room.id,
-      language: targetLanguage,
-      windowMinutes,
-      fingerprint,
-      summaryText: generated.text,
-      sourceMessageIds: generated.sourceMessageIds,
-      sourceMessageCount: generated.sourceMessageCount,
-    });
+    if (targetLanguage === 'en') {
+      return this.filterSummaryForViewer(
+        this.toSummaryResponse(canonical, canonicalCached),
+        member,
+        messages,
+      );
+    }
 
-    return this.filterSummaryForViewer(this.toSummaryResponse(stored, false), member, messages);
+    const cachedTranslation = await this.store.findSummary(room.id, targetLanguage, windowMinutes);
+    if (
+      cachedTranslation !== null &&
+      cachedTranslation.fingerprint === fingerprint &&
+      cachedTranslation.id !== canonical.id
+    ) {
+      return this.filterSummaryForViewer(
+        this.toSummaryResponse(cachedTranslation, true),
+        member,
+        messages,
+      );
+    }
+
+    try {
+      const text = await localizeSummary(this.sarvamClient, canonical.summaryText, targetLanguage);
+      assertSpeechLength(text);
+      const stored = await this.store.upsertSummary({
+        roomId: room.id,
+        language: targetLanguage,
+        windowMinutes,
+        fingerprint,
+        summaryText: text,
+        sourceMessageIds: canonical.sourceMessageIds,
+        sourceMessageCount: canonical.sourceMessageCount,
+      });
+      return this.filterSummaryForViewer(this.toSummaryResponse(stored, false), member, messages);
+    } catch {
+      // Translation unavailable: the English recap stays readable. The failed
+      // translation is not cached, so a later request can retry it.
+      return this.filterSummaryForViewer(
+        this.toSummaryResponse(canonical, canonicalCached),
+        member,
+        messages,
+      );
+    }
   }
 
   /**

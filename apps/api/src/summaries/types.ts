@@ -26,6 +26,14 @@ export interface GenerateSummaryResult {
   sourceMessageCount: number;
 }
 
+/** Validation failure details safe to log: failing field + rule only, never content. */
+export interface SummaryInvalidInfo {
+  code: string;
+  field: string;
+  rule: string;
+  attempt: number;
+}
+
 /** Frontend/API wire shape for a room catch-up summary. */
 export interface RoomSummaryResponse {
   summaryId: string;

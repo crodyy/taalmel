@@ -5,11 +5,12 @@ import { SARVAM_LIMITS, SARVAM_MODELS } from '../sarvam/config.js';
 import { mapProviderError, sarvamNotConfigured } from '../sarvam/errors.js';
 import { translateText } from '../sarvam/services/translation.js';
 import type { Language, MessageView, StoredMember, TaskView } from '../rooms/types.js';
-import { SUMMARY_JSON_SCHEMA, parseStructuredSummary } from './schemas.js';
+import { SUMMARY_JSON_SCHEMA, SummaryValidationError, parseStructuredSummary } from './schemas.js';
 import { SUMMARY_SYSTEM_PROMPT, buildSummaryUserPrompt } from './prompts.js';
 import type {
   GenerateSummaryResult,
   StructuredSummary,
+  SummaryInvalidInfo,
   SummaryMessageContext,
 } from './types.js';
 
@@ -65,11 +66,11 @@ export function buildSummaryFingerprint(input: {
   messages: MessageView[];
   tasks: TaskView[];
   members: Array<{ memberId: string; name: string }>;
-  language: Language;
   windowMinutes: number;
 }): string {
+  // Language-independent by design: one canonical English recap per input
+  // batch is shared, and translations hang off the same fingerprint.
   const payload = {
-    language: input.language,
     windowMinutes: input.windowMinutes,
     members: [...input.members]
       .map((member) => ({ memberId: member.memberId, name: member.name }))
@@ -262,12 +263,39 @@ type ChatRequest = Parameters<SarvamClientPort['chat']['completionsV2']>[0];
 // but the live V2 endpoint accepts `null` to turn reasoning off on sarvam-105b.
 const reasoningOff = null as unknown as ChatRequest['reasoning_effort'];
 
+const SUMMARY_VALIDATION_CODES = new Set([
+  'SUMMARY_EMPTY',
+  'SUMMARY_INVALID_JSON',
+  'SUMMARY_INVALID_SCHEMA',
+  'SUMMARY_INVALID_SOURCE_IDS',
+]);
+
+function isSummaryValidationError(error: unknown): boolean {
+  return (
+    error instanceof SummaryValidationError ||
+    (error instanceof AppError && SUMMARY_VALIDATION_CODES.has(error.code))
+  );
+}
+
+function invalidInfoOf(error: unknown, attempt: number): SummaryInvalidInfo {
+  if (error instanceof SummaryValidationError) {
+    return { code: error.code, field: error.field, rule: error.rule, attempt };
+  }
+  return {
+    code: error instanceof AppError ? error.code : 'SUMMARY_INVALID_SCHEMA',
+    field: '(root)',
+    rule: 'empty_response',
+    attempt,
+  };
+}
+
 export async function generateStructuredSummary(
   client: SarvamClientPort,
   input: {
     messages: MessageView[];
     members: StoredMember[];
     windowMinutes: number;
+    onInvalidSummary?: (info: SummaryInvalidInfo) => void;
   },
 ): Promise<StructuredSummary> {
   const nameById = new Map(input.members.map((member) => [member.memberId, member.name]));
@@ -291,42 +319,63 @@ export async function generateStructuredSummary(
     },
   } as unknown as ChatRequest;
 
-  let rawContent: string;
-  let usedStructuredOutput = true;
-
-  try {
+  const attemptStructured = async (): Promise<StructuredSummary> => {
     const response = await client.chat.completionsV2(structuredRequest);
-    rawContent = extractResponseContent(response);
-  } catch {
-    const fallbackRequest = {
-      model: SARVAM_MODELS.summarization,
-      messages: [
-        { role: 'system', content: `${systemPrompt}\nReturn valid JSON only.` },
-        { role: 'user', content: userPrompt },
-      ],
-      temperature: 0,
-      max_tokens: SUMMARY_MAX_TOKENS,
-      reasoning_effort: reasoningOff,
-      response_format: { type: 'json_object' },
-    } as unknown as ChatRequest;
+    const rawContent = extractResponseContent(response);
+    return parseStructuredSummary(rawContent, true, validMessageIds);
+  };
 
-    usedStructuredOutput = false;
-
-    try {
-      const response = await client.chat.completionsV2(fallbackRequest);
-      rawContent = extractResponseContent(response);
-    } catch (fallbackError) {
-      if (fallbackError instanceof AppError) {
-        throw fallbackError;
+  let lastValidationError: Error | null = null;
+  try {
+    return await attemptStructured();
+  } catch (error) {
+    if (isSummaryValidationError(error)) {
+      // One retry on validation failure; invalid output is never returned
+      // or cached — it either validates on retry/fallback or propagates.
+      input.onInvalidSummary?.(invalidInfoOf(error, 1));
+      try {
+        return await attemptStructured();
+      } catch (retryError) {
+        if (isSummaryValidationError(retryError)) {
+          input.onInvalidSummary?.(invalidInfoOf(retryError, 2));
+          lastValidationError = retryError as Error;
+        }
       }
-      throw mapProviderError(fallbackError);
     }
   }
 
-  return parseStructuredSummary(rawContent, usedStructuredOutput, validMessageIds);
+  const fallbackRequest = {
+    model: SARVAM_MODELS.summarization,
+    messages: [
+      { role: 'system', content: `${systemPrompt}\nReturn valid JSON only.` },
+      { role: 'user', content: userPrompt },
+    ],
+    temperature: 0,
+    max_tokens: SUMMARY_MAX_TOKENS,
+    reasoning_effort: reasoningOff,
+    response_format: { type: 'json_object' },
+  } as unknown as ChatRequest;
+
+  try {
+    const response = await client.chat.completionsV2(fallbackRequest);
+    const rawContent = extractResponseContent(response);
+    return parseStructuredSummary(rawContent, false, validMessageIds);
+  } catch (fallbackError) {
+    if (isSummaryValidationError(fallbackError)) {
+      input.onInvalidSummary?.(invalidInfoOf(fallbackError, 3));
+      throw fallbackError;
+    }
+    if (fallbackError instanceof AppError) {
+      throw fallbackError;
+    }
+    if (lastValidationError !== null) {
+      throw lastValidationError;
+    }
+    throw mapProviderError(fallbackError);
+  }
 }
 
-async function localizeSummary(
+export async function localizeSummary(
   client: SarvamClientPort | null,
   canonicalText: string,
   language: Language,
@@ -357,7 +406,7 @@ async function localizeSummary(
   return translated.translatedText.trim();
 }
 
-function assertSpeechLength(text: string): void {
+export function assertSpeechLength(text: string): void {
   if (text.length > SARVAM_LIMITS.synthesisMaxCharacters) {
     throw new AppError(
       502,
@@ -379,6 +428,7 @@ export async function generateSummaryText(input: {
   members: StoredMember[];
   language: Language;
   windowMinutes: number;
+  onInvalidSummary?: (info: SummaryInvalidInfo) => void;
 }): Promise<GenerateSummaryResult> {
   const relevantTasks = selectRelevantTasks(input.tasks);
   const nameById = new Map(input.members.map((member) => [member.memberId, member.name]));
@@ -414,6 +464,9 @@ export async function generateSummaryText(input: {
     messages: input.messages,
     members: input.members,
     windowMinutes: input.windowMinutes,
+    ...(input.onInvalidSummary !== undefined
+      ? { onInvalidSummary: input.onInvalidSummary }
+      : {}),
   });
   const canonical = assembleCanonicalSummary(
     structured,

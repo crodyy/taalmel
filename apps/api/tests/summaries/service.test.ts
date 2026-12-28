@@ -236,6 +236,69 @@ describe('generateStructuredSummary', () => {
     ).rejects.toMatchObject({ code: 'SUMMARY_INVALID_SCHEMA', statusCode: 502 });
   });
 
+  it('reproduces SUMMARY_INVALID_SCHEMA for valid JSON over the overview limit and reports field/rule without content', async () => {
+    const invalid = {
+      headline: 'Headline',
+      overview: 'x'.repeat(501),
+      key_updates: [],
+      decisions: [],
+      action_items: [],
+      source_message_ids: ['m1'],
+    };
+    const completionsV2 = vi.fn(async () => chatCompletion(JSON.stringify(invalid)));
+    const client = createMockSarvamClient({ completionsV2 }).client;
+    const reported: unknown[] = [];
+
+    await expect(
+      generateStructuredSummary(client, {
+        messages: [message({ id: 'm1' })],
+        members: [],
+        windowMinutes: 30,
+        onInvalidSummary: (info) => reported.push(info),
+      }),
+    ).rejects.toMatchObject({ code: 'SUMMARY_INVALID_SCHEMA', statusCode: 502 });
+
+    // Structured attempt + one validation retry + JSON fallback.
+    expect(completionsV2).toHaveBeenCalledTimes(3);
+    expect(reported.length).toBeGreaterThanOrEqual(1);
+    expect(reported[0]).toMatchObject({
+      code: 'SUMMARY_INVALID_SCHEMA',
+      field: 'overview',
+      rule: 'too_big:max=500',
+    });
+    expect(JSON.stringify(reported)).not.toContain('x'.repeat(501));
+  });
+
+  it('recovers on the single validation retry when the second response is valid', async () => {
+    const tooLong = {
+      headline: 'Headline',
+      overview: 'y'.repeat(501),
+      key_updates: [],
+      decisions: [],
+      action_items: [],
+      source_message_ids: ['m1'],
+    };
+    const valid = { ...tooLong, overview: 'Short overview.' };
+    const completionsV2 = vi
+      .fn()
+      .mockResolvedValueOnce(chatCompletion(JSON.stringify(tooLong)))
+      .mockResolvedValue(chatCompletion(JSON.stringify(valid)));
+    const client = createMockSarvamClient({ completionsV2 }).client;
+    const reported: unknown[] = [];
+
+    const result = await generateStructuredSummary(client, {
+      messages: [message({ id: 'm1' })],
+      members: [],
+      windowMinutes: 30,
+      onInvalidSummary: (info) => reported.push(info),
+    });
+
+    expect(result.overview).toBe('Short overview.');
+    expect(completionsV2).toHaveBeenCalledTimes(2);
+    expect(reported).toHaveLength(1);
+    expect(reported[0]).toMatchObject({ field: 'overview', rule: 'too_big:max=500', attempt: 1 });
+  });
+
   it('caps each transcript sent to the model at the per-message character limit', async () => {
     const completionsV2 = vi.fn(async () => chatCompletion(JSON.stringify({
       headline: 'Headline',
@@ -644,11 +707,10 @@ describe('buildSummaryFingerprint', () => {
     messages: [message({ id: 'm1', sourceText: 'Hello' })],
     tasks: [task({ id: 't1' })],
     members: [member({ memberId: 'member-1', name: 'Test' })],
-    language: 'en' as const,
     windowMinutes: 30,
   };
 
-  it('changes when messages, task acceptance or target language change', () => {
+  it('changes when messages or task acceptance change; language-independent (shared English canonical)', () => {
     const original = buildSummaryFingerprint(base);
     expect(buildSummaryFingerprint({ ...base })).toBe(original);
 
@@ -658,8 +720,6 @@ describe('buildSummaryFingerprint', () => {
         messages: [message({ id: 'm2', sourceText: 'Hello' })],
       }),
     ).not.toBe(original);
-
-    expect(buildSummaryFingerprint({ ...base, language: 'hi' })).not.toBe(original);
 
     expect(
       buildSummaryFingerprint({

@@ -51,6 +51,7 @@ export function buildApp(
     generateCode: options.generateRoomCode ?? generateRoomCode,
     generateToken: options.generateSessionToken ?? generateSessionToken,
     sarvamClient,
+    logger: app.log,
     ...(options.now !== undefined ? { now: options.now } : {}),
   });
   const realtime = createRealtime(app, env, roomService);
