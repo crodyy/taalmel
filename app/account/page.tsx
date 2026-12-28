@@ -2,8 +2,20 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { LANGUAGES, type Language, type Role } from "@/lib/types";
-import { loadProfile, saveProfile, uid } from "@/lib/profile";
+import { LANGUAGES, type Language, type Member, type Role } from "@/lib/types";
+import {
+  loadProfile,
+  loadRecapLanguage,
+  loadVoicePreset,
+  saveProfile,
+  saveRecapLanguage,
+  saveVoicePreset,
+  uid,
+  type RecapLanguage,
+  type VoicePreset,
+} from "@/lib/profile";
+import { fetchGuestSessionMe } from "@/lib/api";
+import { transport } from "@/lib/transport";
 import { speak } from "@/components/MessageItem";
 import { CharacterAvatar, MicIcon, VolumeIcon } from "@/components/Icons";
 
@@ -35,14 +47,44 @@ export default function AccountPage() {
   const [role, setRole] = useState<Role>("volunteer");
   const [saved, setSaved] = useState(false);
   const [micStatus, setMicStatus] = useState("");
+  const [hasProfileRole, setHasProfileRole] = useState(false);
+  const [languageLocked, setLanguageLocked] = useState(false);
+  const [activeRoomCode, setActiveRoomCode] = useState<string | null>(null);
+  const [guestId, setGuestId] = useState<string | null>(null);
+  const [voicePreset, setVoicePreset] = useState<VoicePreset | null>(null);
+  const [voiceStatus, setVoiceStatus] = useState("");
+  const [recapLanguage, setRecapLanguage] = useState<RecapLanguage>("self");
 
   useEffect(() => {
     const p = loadProfile();
     if (p) {
       setId(p.id); setName(p.name); setLanguage(p.language); setRole(p.role);
+      setHasProfileRole(true);
     } else {
       setId(uid());
     }
+    setVoicePreset(loadVoicePreset());
+    setRecapLanguage(loadRecapLanguage());
+
+    let active = true;
+    fetchGuestSessionMe()
+      .then((me) => {
+        if (!active) return;
+        setGuestId(me.guest.id);
+        if (me.activeRoomCode) {
+          setActiveRoomCode(me.activeRoomCode);
+          setLanguageLocked(true);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setActiveRoomCode(null);
+          setLanguageLocked(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const selected = LANGS.find((l) => l.value === language) ?? LANGS[0];
@@ -52,6 +94,45 @@ export default function AccountPage() {
     saveProfile({ id: id || uid(), name: name.trim() || "You", language, role });
     setSaved(true);
     window.setTimeout(() => router.push("/"), 350);
+  };
+
+  const selectVoice = async (preset: VoicePreset) => {
+    setVoicePreset(preset);
+    saveVoicePreset(preset);
+    if (!activeRoomCode) {
+      setVoiceStatus("Saved on this device.");
+      return;
+    }
+    try {
+      const state = await transport.load(activeRoomCode);
+      const selfId = guestId ?? loadProfile()?.id;
+      const self =
+        state.members.find((m) => m.id === selfId) ??
+        state.members.find((m) => m.id === loadProfile()?.id);
+      if (self) {
+        await transport.updateMember(activeRoomCode, { ...self, voicePreset } as Member);
+      }
+      setVoiceStatus("Voice saved for this room.");
+    } catch {
+      setVoiceStatus("Saved on this device. It will apply in the room when the connection updates.");
+    }
+  };
+
+  const previewVoice = () => {
+    try {
+      const utterance = new SpeechSynthesisUtterance(
+        "Hello, this is a preview of your translated voice.",
+      );
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      setVoiceStatus("Voice preview is not available in this browser.");
+    }
+  };
+
+  const selectRecap = (value: RecapLanguage) => {
+    setRecapLanguage(value);
+    saveRecapLanguage(value);
   };
 
   const testMic = async () => {
@@ -88,6 +169,7 @@ export default function AccountPage() {
               value={language}
               onChange={(e) => setLanguage(e.target.value as Language)}
               aria-label="Listening language"
+              disabled={languageLocked}
             >
               {LANGS.map((l) => (
                 <option key={l.value} value={l.value}>
@@ -96,18 +178,18 @@ export default function AccountPage() {
               ))}
             </select>
           </label>
+          {languageLocked && <p className="muted">Locked for this room</p>}
 
           <label>
             Display name
             <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Riya" maxLength={80} required />
           </label>
-          <label>
-            I am joining as
-            <select value={role} onChange={(e) => setRole(e.target.value as Role)}>
-              <option value="organizer">Organizer (sends requests)</option>
-              <option value="volunteer">Volunteer (responds)</option>
-            </select>
-          </label>
+          {hasProfileRole && (
+            <p className="muted">
+              Role: {role === "organizer" ? "Organizer" : "Volunteer"} — assigned by the server
+              for your room.
+            </p>
+          )}
           <p className="muted">A profile on this device — no password or login yet.</p>
           <div className="stack">
             <button type="submit" className="btn btn--primary">
@@ -122,6 +204,77 @@ export default function AccountPage() {
           <p className="muted" style={{ marginTop: 0 }}>Your character for {selected.name}</p>
         </div>
       </div>
+
+      <section className="acct__checks" aria-label="My translated voice">
+        <h2 style={{ marginBottom: 4 }}>My translated voice</h2>
+        <p className="muted" style={{ marginTop: 0 }}>
+          Other people hear this preset in their own listening language.
+        </p>
+        <div className="voicegrid" role="group" aria-label="Translated voice preset">
+          <button
+            type="button"
+            className="voicecard"
+            aria-pressed={voicePreset === "male"}
+            onClick={() => void selectVoice("male")}
+          >
+            Male voice
+          </button>
+          <button
+            type="button"
+            className="voicecard"
+            aria-pressed={voicePreset === "female"}
+            disabled={language === "pa"}
+            onClick={() => void selectVoice("female")}
+          >
+            Female voice
+          </button>
+        </div>
+        {language === "pa" && (
+          <p className="muted">
+            Female voice isn&apos;t available for Punjabi yet — translations will use the
+            default voice.
+          </p>
+        )}
+        <div className="row">
+          <button type="button" className="btn" onClick={previewVoice}>
+            <VolumeIcon width={16} height={16} /> Preview voice
+          </button>
+        </div>
+        {voiceStatus && <p role="status">{voiceStatus}</p>}
+      </section>
+
+      <section className="acct__checks" aria-label="Recap language">
+        <h2 style={{ marginBottom: 4 }}>Recap language</h2>
+        {language === "en" ? (
+          <p className="muted" style={{ marginTop: 0 }}>
+            Your listening language is English, so recaps have one version.
+          </p>
+        ) : (
+          <>
+            <p className="muted" style={{ marginTop: 0 }}>
+              Choose the language for written room recaps.
+            </p>
+            <div className="row" role="group" aria-label="Recap language">
+              <button
+                type="button"
+                className="btn"
+                aria-pressed={recapLanguage === "en"}
+                onClick={() => selectRecap("en")}
+              >
+                English
+              </button>
+              <button
+                type="button"
+                className="btn"
+                aria-pressed={recapLanguage === "self"}
+                onClick={() => selectRecap("self")}
+              >
+                My language
+              </button>
+            </div>
+          </>
+        )}
+      </section>
 
       <section className="acct__checks">
         <h2 style={{ marginBottom: 4 }}>Sound &amp; microphone checks</h2>

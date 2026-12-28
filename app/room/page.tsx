@@ -13,8 +13,9 @@ import {
   summaryLines,
   summaryUiReducer,
 } from '@/lib/summary';
-import { clearSession, loadRecentRooms, loadSession } from '@/lib/profile';
+import { clearSession, loadSession } from '@/lib/profile';
 import { transport, type ConnectionStatus } from '@/lib/transport';
+import { PlaybackQueue, playbackKey } from '@/lib/playback';
 import { ApiError, apiErrorMessage } from '@/lib/api';
 import MessageItem from '@/components/MessageItem';
 import TaskCard from '@/components/TaskCard';
@@ -26,6 +27,32 @@ function statusLabel(status: ConnectionStatus): string | null {
   if (status === 'connecting') return 'Connecting…';
   if (status === 'reconnecting') return 'Reconnecting…';
   return 'Disconnected';
+}
+
+function readFlag(key: string): boolean {
+  try {
+    return window.sessionStorage.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function readRecapPref(): 'en' | 'self' {
+  try {
+    return window.localStorage.getItem('taalmel:recapLanguage') === 'en' ? 'en' : 'self';
+  } catch {
+    return 'self';
+  }
+}
+
+function loadPlayedKeys(code: string): Set<string> {
+  try {
+    const raw = window.sessionStorage.getItem(`taalmel:played:${code}`);
+    const parsed: unknown = raw === null ? [] : JSON.parse(raw);
+    return new Set(Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []);
+  } catch {
+    return new Set();
+  }
 }
 
 function RoomInner() {
@@ -53,6 +80,66 @@ function RoomInner() {
   const [renditionFailures, setRenditionFailures] = useState<
     { key: string; language: Language; messageId: string }[]
   >([]);
+  const [audioEnabled, setAudioEnabled] = useState(() => readFlag('taalmel:audioEnabled'));
+  const [muted, setMuted] = useState(() => readFlag('taalmel:muted'));
+  const [playingKey, setPlayingKey] = useState<string | null>(null);
+  const [recapPref, setRecapPref] = useState<'en' | 'self'>(() => readRecapPref());
+  const meRef = useRef<{ id: string; language: Language } | null>(null);
+  const queueRef = useRef<PlaybackQueue | null>(null);
+  const announcedKeysRef = useRef<Set<string>>(new Set());
+  const snapshotPhaseRef = useRef(true);
+  const reconnectSnapshotRef = useRef(false);
+  const playedKeysRef = useRef<Set<string>>(new Set());
+
+  const persistPlayed = useCallback((key: string) => {
+    playedKeysRef.current.add(key);
+    if (!code) return;
+    try {
+      window.sessionStorage.setItem(
+        `taalmel:played:${code}`,
+        JSON.stringify([...playedKeysRef.current]),
+      );
+    } catch {
+      // sessionStorage unavailable; in-memory dedup still applies.
+    }
+  }, [code]);
+
+  /**
+   * Autoplay feeding: snapshot/reconnect states only mark keys seen (no stale
+   * burst); live states enqueue each new ready rendition in my language once.
+   */
+  const observeForPlayback = useCallback(
+    (next: RoomState) => {
+      const meNow = meRef.current;
+      const queue = queueRef.current;
+      if (meNow === null || queue === null || !code) return;
+      const isSnapshot = snapshotPhaseRef.current || reconnectSnapshotRef.current;
+      reconnectSnapshotRef.current = false;
+      for (const message of next.messages) {
+        if (message.senderId === meNow.id) continue;
+        const rendition = message.renditions.find(
+          (r) => r.language === meNow.language && r.status === 'ready' && r.audioReady,
+        );
+        const key = playbackKey(code, message.id, meNow.language);
+        const alreadyAnnounced = announcedKeysRef.current.has(key);
+        if (!alreadyAnnounced) {
+          announcedKeysRef.current.add(key);
+          if (isSnapshot) {
+            queue.markSeen(key);
+            persistPlayed(key);
+            continue;
+          }
+        }
+        if (rendition !== undefined) {
+          queue.enqueue({ key, messageId: message.id, language: meNow.language });
+        }
+      }
+      if (snapshotPhaseRef.current) {
+        snapshotPhaseRef.current = false;
+      }
+    },
+    [code, persistPlayed],
+  );
 
   /** Revision guard: drop states older than the last one applied; sync floor holder. */
   const applyState = useCallback((next: RoomState) => {
@@ -64,7 +151,8 @@ function RoomInner() {
       setFloorHolderId(next.floor?.memberId ?? null);
     }
     setRoom(next);
-  }, []);
+    observeForPlayback(next);
+  }, [observeForPlayback]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -99,7 +187,7 @@ function RoomInner() {
 
   useEffect(() => {
     if (!code) {
-      router.replace('/');
+      // Room tab with no room joined: render the empty state (below), no redirect.
       return;
     }
     const session = loadSession(code);
@@ -109,6 +197,32 @@ function RoomInner() {
     }
 
     setMe(session.member);
+    meRef.current = { id: session.member.id, language: session.member.language };
+    announcedKeysRef.current = new Set();
+    snapshotPhaseRef.current = true;
+    reconnectSnapshotRef.current = false;
+    playedKeysRef.current = loadPlayedKeys(code);
+    const queue = new PlaybackQueue({
+      seenKeys: playedKeysRef.current,
+      play: async (item) => {
+        setPlayingKey(item.key);
+        try {
+          const url = await transport.fetchAudioUrl(code, item.messageId, item.language);
+          await new Promise<void>((resolve) => {
+            const audio = new Audio(url);
+            audio.onended = () => resolve();
+            audio.onerror = () => resolve();
+            void audio.play().catch(() => resolve());
+          });
+          persistPlayed(item.key);
+        } finally {
+          setPlayingKey((current) => (current === item.key ? null : current));
+        }
+      },
+    });
+    queue.setEnabled(readFlag('taalmel:audioEnabled'));
+    queue.setMuted(readFlag('taalmel:muted'));
+    queueRef.current = queue;
     setRoom(null);
     setError('');
     setStatus('connecting');
@@ -132,6 +246,9 @@ function RoomInner() {
           },
           {
             onStatus: (next) => {
+              if (next === 'reconnecting') {
+                reconnectSnapshotRef.current = true;
+              }
               if (active) setStatus(next);
             },
             onFloor: (event) => {
@@ -181,6 +298,7 @@ function RoomInner() {
 
     return () => {
       active = false;
+      queueRef.current = null;
       unsubscribe();
     };
   }, [code, router, applyState]);
@@ -207,6 +325,18 @@ function RoomInner() {
     );
     return visible[visible.length - 1];
   }, [room, me]);
+
+  if (!code) {
+    return (
+      <div>
+        <h1>Room</h1>
+        <p>No room joined</p>
+        <p className="muted">
+          <a href="/">Go to Home to create a channel or join one with an invite code.</a>
+        </p>
+      </div>
+    );
+  }
 
   if (!me) return <p className="muted">Loading channel…</p>;
 
@@ -287,7 +417,7 @@ function RoomInner() {
     summaryRequestRef.current = requestId;
     dispatchSummary({ type: 'request-start' });
     try {
-      const result = await transport.summarize(code);
+      const result = await transport.summarize(code, recapPref);
       if (!mountedRef.current || requestId !== summaryRequestRef.current) return;
       const sameSummary = summaryIdRef.current === result.summaryId;
       if (!sameSummary) {
@@ -350,8 +480,37 @@ function RoomInner() {
     }
   };
 
-  const recent = loadRecentRooms();
   const connectionNote = statusLabel(status);
+
+  const enableAudio = () => {
+    setAudioEnabled(true);
+    try {
+      window.sessionStorage.setItem('taalmel:audioEnabled', '1');
+    } catch {
+      // ignore storage failures
+    }
+    queueRef.current?.setEnabled(true);
+  };
+
+  const toggleMute = () => {
+    const next = !muted;
+    setMuted(next);
+    try {
+      window.sessionStorage.setItem('taalmel:muted', next ? '1' : '0');
+    } catch {
+      // ignore storage failures
+    }
+    queueRef.current?.setMuted(next);
+  };
+
+  const changeRecapPref = (pref: 'en' | 'self') => {
+    setRecapPref(pref);
+    try {
+      window.localStorage.setItem('taalmel:recapLanguage', pref);
+    } catch {
+      // ignore storage failures
+    }
+  };
 
   const taskCard = activeTask ? (
     <TaskCard
@@ -421,20 +580,11 @@ function RoomInner() {
           Taalmel
         </a>
         <ul className="channelnav">
-          {recent.map((r) => (
-            <li key={r.code}>
-              <a href={`/room?room=${r.code}`} aria-current={r.code === code ? 'page' : undefined}>
-                {r.name}
-              </a>
-            </li>
-          ))}
-          {!recent.some((r) => r.code === code) && (
-            <li>
-              <a href={`/room?room=${code}`} aria-current="page">
-                {room.name}
-              </a>
-            </li>
-          )}
+          <li>
+            <a href={`/room?room=${code}`} aria-current="page">
+              {room.name}
+            </a>
+          </li>
         </ul>
       </aside>
 
@@ -467,6 +617,23 @@ function RoomInner() {
                 ))}
               </select>
             </label>
+            {!audioEnabled && (
+              <button
+                type="button"
+                className="btn btn--primary btn--small"
+                onClick={enableAudio}
+              >
+                Enable audio
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn--ghost btn--small"
+              aria-pressed={muted}
+              onClick={toggleMute}
+            >
+              {muted ? 'Unmute' : 'Mute'}
+            </button>
             <button
               type="button"
               className="btn btn--ghost btn--small"
@@ -530,6 +697,26 @@ function RoomInner() {
           />
         </div>
 
+        {me.language !== 'en' && (
+          <div className="row" role="group" aria-label="Recap language" style={{ marginTop: 12 }}>
+            <button
+              type="button"
+              className={`btn btn--small ${recapPref === 'en' ? 'btn--primary' : 'btn--ghost'}`}
+              aria-pressed={recapPref === 'en'}
+              onClick={() => changeRecapPref('en')}
+            >
+              English recap
+            </button>
+            <button
+              type="button"
+              className={`btn btn--small ${recapPref === 'self' ? 'btn--primary' : 'btn--ghost'}`}
+              aria-pressed={recapPref === 'self'}
+              onClick={() => changeRecapPref('self')}
+            >
+              {LANGUAGE_NAMES[me.language]} recap
+            </button>
+          </div>
+        )}
         <button
           type="button"
           className="catchup"
@@ -557,6 +744,9 @@ function RoomInner() {
                   </p>
                   <p className="summary-card__meta muted">
                     {meta.languageLabel} · {meta.sourceCountLabel} · {meta.cacheLabel}
+                    {summary.language === 'en' && me.language !== 'en' && recapPref === 'self'
+                      ? ' · Showing English recap'
+                      : ''}
                   </p>
                 </div>
                 <button
@@ -633,6 +823,9 @@ function RoomInner() {
                 me={me}
                 onCreateTask={createTaskFrom}
                 resolveAudioUrl={(msg, kind) => transport.fetchAudioUrl(code, msg.id, kind)}
+                isPlaying={playingKey === playbackKey(code, m.id, me.language)}
+                onManualPlayStart={() => queueRef.current?.pause()}
+                onManualPlayEnd={() => queueRef.current?.resume()}
               />
             ))
           )}
@@ -642,6 +835,10 @@ function RoomInner() {
           roomCode={code}
           members={room.members}
           listeningLanguage={LANGUAGE_NAMES[me.language]}
+          onRecordingChange={(rec) => {
+            if (rec) queueRef.current?.pause();
+            else queueRef.current?.resume();
+          }}
           onSendText={(text) => {
             void transport
               .sendMessage(code, me, { text })

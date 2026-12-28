@@ -64,7 +64,11 @@ export class MemoryRoomStore implements RoomStore {
     return `${roomId}:${memberId}`;
   }
 
-  async createRoom(input: { code: string; name: string }): Promise<RoomRecord> {
+  async createRoom(input: {
+    code: string;
+    name: string;
+    createdByMemberId?: string | null;
+  }): Promise<RoomRecord> {
     await Promise.resolve();
     for (const room of this.rooms.values()) {
       if (room.code === input.code) {
@@ -77,6 +81,7 @@ export class MemoryRoomStore implements RoomStore {
       code: input.code,
       name: input.name,
       createdAt: new Date().toISOString(),
+      createdByMemberId: input.createdByMemberId ?? null,
       floorMemberId: null,
       floorTurnToken: 0,
       floorExpiresAt: null,
@@ -122,6 +127,7 @@ export class MemoryRoomStore implements RoomStore {
       name: input.name,
       language: input.language,
       role: input.role,
+      voicePreset: input.voicePreset ?? null,
       sessionTokenHash: input.sessionTokenHash,
       joinedAt: now,
       updatedAt: now,
@@ -208,6 +214,7 @@ export class MemoryRoomStore implements RoomStore {
       language: input.language ?? existing.language,
       listeningLanguage: input.language ?? existing.listeningLanguage,
       role: input.role ?? existing.role,
+      voicePreset: input.voicePreset !== undefined ? input.voicePreset : existing.voicePreset,
       updatedAt: new Date().toISOString(),
     };
     this.members.set(key, updated);
@@ -289,6 +296,12 @@ export class MemoryRoomStore implements RoomStore {
         this.members.set(key, { ...member, leftAt: now, updatedAt: now });
       }
     }
+    const carriedPreset =
+      input.voicePreset ??
+      [...this.members.values()]
+        .filter((m) => m.guestId === input.guestId && m.voicePreset !== null)
+        .sort((a, b) => b.joinedAt.localeCompare(a.joinedAt))[0]?.voicePreset ??
+      null;
     const key = this.memberKey(input.roomId, input.guestId);
     const existing = this.members.get(key);
     if (existing !== undefined) {
@@ -296,6 +309,7 @@ export class MemoryRoomStore implements RoomStore {
         ...existing,
         name: input.name,
         role: input.role,
+        voicePreset: carriedPreset,
         language: input.language,
         listeningLanguage: input.language,
         historyAfterSeq: input.historyAfterSeq,
@@ -314,6 +328,7 @@ export class MemoryRoomStore implements RoomStore {
       name: input.name,
       language: input.language,
       role: input.role,
+      voicePreset: carriedPreset,
       sessionTokenHash: input.sessionTokenHash,
       joinedAt: now,
       updatedAt: now,
@@ -426,6 +441,7 @@ export class MemoryRoomStore implements RoomStore {
       status: 'pending',
       roomSeq,
       attempts: 0,
+      voicePreset: input.message.voicePreset ?? null,
       audio: input.message.audio,
       audioContentType: input.message.audioContentType,
       durationSeconds: input.message.durationSeconds,
@@ -510,6 +526,7 @@ export class MemoryRoomStore implements RoomStore {
       status: input.status ?? 'sent',
       roomSeq,
       attempts: input.attempts ?? 0,
+      voicePreset: input.voicePreset ?? null,
       audio: input.audio,
       audioContentType: input.audioContentType,
       durationSeconds: input.durationSeconds,

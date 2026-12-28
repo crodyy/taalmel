@@ -9,7 +9,7 @@
   --surface: #fffaf1;
   --surface-2: #f0e5d3;
   --ink: #2b211a;
-  --muted: #8a7a68;
+  --muted: #6f5f4e;
   --line: rgba(43, 33, 26, 0.14);
   --accent: #9a4a24;
   --accent-hover: #8a3f1e;
@@ -81,6 +81,7 @@ h2 { font-size: 1.05rem; line-height: 1.3; letter-spacing: -0.01em; font-weight:
 .btn {
   appearance: none; cursor: pointer;
   display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  min-height: 44px;
   padding: 8px 14px; border-radius: var(--radius);
   border: 1px solid var(--line); background: transparent;
   color: var(--ink); font: inherit; font-size: 0.9rem; font-weight: 600;
@@ -93,6 +94,7 @@ h2 { font-size: 1.05rem; line-height: 1.3; letter-spacing: -0.01em; font-weight:
 .btn--ghost { background: transparent; }
 .btn--small { padding: 6px 11px; font-size: 0.85rem; }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .linkbtn {
   background: none; border: 0; padding: 2px 0;
   color: var(--accent); font: inherit; font-size: 0.9rem; font-weight: 600; cursor: pointer;
@@ -122,32 +124,33 @@ label input:focus, label select:focus,
 .main:has(.room-shell) { max-width: 1240px; padding: 0 20px 96px; }
 .main:has(.acct) { max-width: 920px; }
 
-/* ---------- dock (narrow screens only) ---------- */
-.dock {
+/* ---------- shared nav: bottom bar on mobile, top row on desktop ---------- */
+.appnav {
   position: fixed; left: 50%; transform: translateX(-50%);
-  bottom: calc(12px + env(safe-area-inset-bottom)); z-index: 20;
-  display: flex; align-items: center; gap: 2px;
-  background: rgba(247, 241, 232, 0.8);
+  bottom: calc(12px + env(safe-area-inset-bottom)); z-index: 40;
+  display: flex; justify-content: center;
+}
+.appnav__list {
+  list-style: none; margin: 0; padding: 4px;
+  display: flex; align-items: center; gap: 4px;
+  background: rgba(247, 241, 232, 0.92);
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
-  border: 1px solid var(--line); border-radius: 999px; padding: 4px;
+  border: 1px solid var(--line); border-radius: 999px; box-shadow: var(--shadow);
 }
-.dock__item {
-  display: flex; align-items: center; justify-content: center;
-  width: 40px; height: 32px; border-radius: 999px; color: var(--ink);
-  transition: background-color 0.15s ease;
+.appnav__item {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  min-width: 44px; min-height: 44px; padding: 10px 16px;
+  border-radius: 999px; color: var(--ink); font-weight: 600; font-size: 0.9rem;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
-.dock__item:hover { background: rgba(43, 33, 26, 0.06); text-decoration: none; }
-.dock__icon { display: inline-flex; line-height: 1; }
-.dock__brand {
-  display: flex; align-items: center; justify-content: center;
-  width: 32px; height: 32px; border-radius: 50%;
-  background: var(--accent); color: var(--accent-ink);
-  transition: transform 0.15s ease;
-}
-.dock__brand:hover { text-decoration: none; transform: translateY(-1px); }
+.appnav__item:hover { text-decoration: none; background: rgba(43, 33, 26, 0.06); }
+.appnav__item[aria-current="page"] { background: var(--accent); color: var(--accent-ink); }
 @media (min-width: 1024px) {
-  .main:has(.room-shell) + .dock { display: none; }
+  .appnav {
+    position: sticky; top: 65px; left: auto; transform: none;
+    bottom: auto; padding: 10px 20px 0;
+  }
   .main:has(.room-shell) { padding-bottom: 32px; }
 }
 
@@ -196,6 +199,17 @@ label input:focus, label select:focus,
   box-shadow: var(--shadow); margin-top: 28px; padding: 20px;
 }
 .acct__checks h2 { font-size: 1rem; }
+.voicegrid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
+.voicecard {
+  min-height: 44px; padding: 16px; text-align: left;
+  border-radius: var(--radius-lg); border: 1px solid var(--line);
+  background: var(--surface); color: var(--ink);
+  font: inherit; font-weight: 600; cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.voicecard:hover:not(:disabled) { border-color: var(--accent); }
+.voicecard[aria-pressed="true"] { border-color: var(--accent); background: var(--surface-2); }
+.voicecard:disabled { opacity: 0.5; cursor: not-allowed; }
 
 /* ---------- room shell ---------- */
 .room-shell { display: grid; grid-template-columns: 1fr; gap: 20px; padding-top: 24px; }

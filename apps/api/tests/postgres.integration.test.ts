@@ -18,6 +18,7 @@ const migrations = [
   '20261228000001_create_room_summaries.sql',
   '20261228000002_guest_sessions.sql',
   '20261228000003_slice2_floor_delivery.sql',
+  '20261229000004_slice3_roles_voice.sql',
 ].map((name) =>
   readFileSync(new URL(`../../../supabase/migrations/${name}`, import.meta.url), 'utf8'),
 );

@@ -22,6 +22,8 @@ interface Props {
   roomCode?: string;
   /** Used to name the current floor holder ("X is speaking"). */
   members?: Member[];
+  /** Notified when recording actually starts/stops (autoplay pause). */
+  onRecordingChange?: (recording: boolean) => void;
 }
 
 const MAX_SECONDS = 15;
@@ -31,7 +33,7 @@ const MAX_SECONDS = 15;
  * plus a typed fallback for no-mic / laptop testing.
  * Cancel: press the Cancel button while recording, or drag pointer off.
  */
-export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, disabled, roomCode, members }: Props) {
+export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, disabled, roomCode, members, onRecordingChange }: Props) {
   const [recording, setRecording] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [error, setError] = useState("");
@@ -62,6 +64,7 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, di
     recorderRef.current?.stream.getTracks().forEach((t) => t.stop());
     recorderRef.current = null;
     setRecording(false);
+    onRecordingChange?.(false);
     setCancelArmed(false);
   };
 
@@ -175,6 +178,7 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, di
       startInFlightRef.current = false;
       setSeconds(0);
       setRecording(true);
+      onRecordingChange?.(true);
       rec.start();
       timerRef.current = setInterval(() => {
         const s = Math.round((Date.now() - startedAtRef.current) / 1000);

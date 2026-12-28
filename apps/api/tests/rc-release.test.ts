@@ -1,0 +1,189 @@
+import { randomUUID } from 'node:crypto';
+import { describe, expect, it, vi } from 'vitest';
+import { createTestContext } from './helpers/test-app.js';
+import { chatCompletion, createMockSarvamClient } from './helpers/sarvam-mock.js';
+
+function summaryCompletions(): ReturnType<typeof vi.fn> {
+  return vi.fn(async (request: { messages: Array<{ content: string }> }) => {
+    const userPrompt = request.messages[1]?.content ?? '';
+    const ids = [...userPrompt.matchAll(/- id: ([^ |]+)/g)].map((match) => match[1] ?? '');
+    return chatCompletion(
+      JSON.stringify({
+        headline: 'Crew catch-up',
+        overview: 'Recent room updates.',
+        key_updates: [],
+        decisions: [],
+        action_items: [],
+        source_message_ids: ids,
+      }),
+    );
+  });
+}
+
+describe('release candidate: server roles, voice preset, recap toggle', () => {
+  it('assigns organizer only to the room creator; invitees are volunteers regardless of client-sent role', async () => {
+    const { app, service } = createTestContext();
+    try {
+      const creatorGuest = await service.createGuestSession({ name: 'Creator', role: 'volunteer' });
+      const code = (await service.createRoom('RC Room', creatorGuest.guest.id)).code;
+
+      const creatorJoin = await service.joinRoomAsGuest(code, creatorGuest.guest, 'en');
+      expect(creatorJoin.member.role).toBe('organizer');
+
+      // A guest whose profile claims organizer is still a volunteer here.
+      const otherGuest = await service.createGuestSession({ name: 'Other', role: 'organizer' });
+      const otherJoin = await service.joinRoomAsGuest(code, otherGuest.guest, 'hi');
+      expect(otherJoin.member.role).toBe('volunteer');
+
+      // Creator joining a different room is a volunteer there.
+      const otherRoom = (await service.createRoom('Second Room', otherGuest.guest.id)).code;
+      const crossJoin = await service.joinRoomAsGuest(otherRoom, creatorGuest.guest, 'en');
+      expect(crossJoin.member.role).toBe('volunteer');
+
+      // Creator returning to their own room keeps organizer (preserved role).
+      const backJoin = await service.joinRoomAsGuest(code, creatorGuest.guest, 'en');
+      expect(backJoin.member.role).toBe('organizer');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('profile updates cannot assign organizer, but do persist voicePreset', async () => {
+    const { app, service } = createTestContext();
+    try {
+      const code = (await service.createRoom('Roles Room')).code;
+      const first = await service.joinRoom(
+        code,
+        { id: randomUUID(), name: 'First', language: 'en', role: 'volunteer' },
+        null,
+      );
+      const second = await service.joinRoom(
+        code,
+        { id: randomUUID(), name: 'Second', language: 'hi', role: 'organizer' },
+        null,
+      );
+      expect(first.member.role).toBe('organizer');
+      expect(second.member.role).toBe('volunteer');
+
+      const updated = await service.updateMember(
+        code,
+        second.member.id,
+        { role: 'organizer', voicePreset: 'female' },
+        second.token,
+      );
+      expect(updated.member.role).toBe('volunteer');
+      expect(updated.member.voicePreset).toBe('female');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('renders translations with the sender preset speaker and snapshots it at audio acceptance', async () => {
+    const speakers: string[] = [];
+    const mock = createMockSarvamClient({
+      convert: vi.fn(async (request: { speaker: string }) => {
+        speakers.push(request.speaker);
+        return {
+          audios: [Buffer.from('RIFF-test-wav').toString('base64')],
+          request_id: 'req_convert',
+        };
+      }),
+    });
+    const { app, service } = createTestContext({}, { sarvamClient: mock.client });
+    try {
+      const code = (await service.createRoom('Voice Room')).code;
+      const sender = await service.joinRoom(
+        code,
+        { id: randomUUID(), name: 'Sender', language: 'en', role: 'organizer' },
+        null,
+      );
+      await service.joinRoom(
+        code,
+        { id: randomUUID(), name: 'Telugu', language: 'te', role: 'volunteer' },
+        null,
+      );
+      await service.updateMember(code, sender.member.id, { voicePreset: 'female' }, sender.token);
+
+      // Text path renders synchronously with the sender's female preset.
+      await service.sendMessage(code, sender.token ?? '', {
+        clientId: randomUUID(),
+        text: 'Gate two needs help',
+      });
+      expect(speakers).toContain('kavitha_te_conversation');
+
+      // Audio path snapshots the preset at acceptance: switching to male
+      // afterwards does not change the pending clip's voice.
+      const session = await service.authenticateSocketToken(sender.token ?? '');
+      const floor = await service.acquireFloor(session.session);
+      expect(floor.granted).toBe(true);
+      const turnToken = floor.granted ? floor.turnToken : 0;
+      speakers.length = 0;
+      const sent = await service.sendMessage(code, sender.token ?? '', {
+        clientId: randomUUID(),
+        turnToken,
+        audio: { buffer: Buffer.from('fake-wav'), filename: 'm.wav', contentType: 'audio/wav' },
+      });
+      expect(sent.status).toBe('pending');
+      await service.updateMember(code, sender.member.id, { voicePreset: 'male' }, sender.token);
+      await service.processPendingMessages();
+      expect(speakers).toEqual(['kavitha_te_conversation']);
+      expect(speakers).not.toContain('tarun_te_narration');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('recap toggle serves English on request while default stays the listener language', async () => {
+    const mock = createMockSarvamClient({ completionsV2: summaryCompletions() });
+    const { app, service } = createTestContext({}, { sarvamClient: mock.client });
+    try {
+      const code = (await service.createRoom('Recap Room')).code;
+      const sender = await service.joinRoom(
+        code,
+        { id: randomUUID(), name: 'Sender', language: 'en', role: 'organizer' },
+        null,
+      );
+      const hindi = await service.joinRoom(
+        code,
+        { id: randomUUID(), name: 'Hindi', language: 'hi', role: 'volunteer' },
+        null,
+      );
+      await service.sendMessage(code, sender.token ?? '', {
+        clientId: randomUUID(),
+        text: 'Stage decoration must finish by 5pm.',
+      });
+      mock.completionsV2.mockClear();
+      mock.translate.mockClear();
+
+      const english = await service.summarize(code, hindi.token, 'en');
+      expect(english.language).toBe('en');
+      expect(english.text).toContain('Crew catch-up');
+
+      const own = await service.summarize(code, hindi.token, 'self');
+      expect(own.language).toBe('hi');
+      expect(own.text).toContain('[hi-IN]');
+      expect(mock.completionsV2).toHaveBeenCalledTimes(1);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('guest /me includes the active room code', async () => {
+    const { app, service } = createTestContext();
+    try {
+      const { token, guest } = await service.createGuestSession({
+        name: 'Me Guest',
+        role: 'volunteer',
+      });
+      const before = await service.getGuestSession(token);
+      expect(before.activeRoomCode).toBeNull();
+
+      const code = (await service.createRoom('Me Room', guest.id)).code;
+      await service.joinRoomAsGuest(code, guest, 'en');
+      const after = await service.getGuestSession(token);
+      expect(after.activeRoomCode).toBe(code);
+    } finally {
+      await app.close();
+    }
+  });
+});

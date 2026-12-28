@@ -9,7 +9,6 @@ import {
   fetchAudioBlob,
   fetchRoom,
   fetchSummaryAudioBlob,
-  httpBaseUrl,
   issueSocketCredential as issueSocketCredentialApi,
   joinRoom as joinRoomApi,
   joinRoomAsGuest as joinRoomAsGuestApi,
@@ -90,7 +89,7 @@ export interface Transport {
     input: { text?: string; audio?: Blob; duration?: number; clientId?: string; turnToken?: number },
   ): Promise<RoomState>;
   fetchAudioUrl(code: string, messageId: string, kind: 'original' | Language): Promise<string>;
-  summarize(code: string): Promise<RoomSummary>;
+  summarize(code: string, recapLanguage?: 'en' | 'self'): Promise<RoomSummary>;
   fetchSummaryAudio(code: string, summaryId: string): Promise<Blob>;
   updateTask(code: string, task: Task): Promise<RoomState>;
   createTask(
@@ -449,49 +448,12 @@ class RealTransport implements Transport {
     }
     void sender;
     const clientId = input.clientId ?? uid();
-    if (input.turnToken !== undefined) {
-      // Lead owns lib/api.ts `sendRoomMessage` (no turnToken field yet), so the
-      // floor-token multipart send lives here until that helper grows the field.
-      // Audio accepted → 202; duplicate resend → 200. Both carry `{ state }`.
-      const form = new FormData();
-      form.set('clientId', clientId);
-      form.set('turnToken', String(input.turnToken));
-      if (input.duration !== undefined) form.set('durationSeconds', String(input.duration));
-      if (input.audio !== undefined) form.set('file', input.audio, 'recording.webm');
-      let response: Response;
-      try {
-        response = await fetch(
-          `${httpBaseUrl()}/api/v1/rooms/${encodeURIComponent(normalized)}/messages`,
-          {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${session.token}` },
-            credentials: 'include',
-            body: form,
-          },
-        );
-      } catch {
-        throw new ApiError(0, 'NETWORK_ERROR', 'Unable to reach the server. Check your connection and try again.');
-      }
-      if (!response.ok) {
-        const text = await response.text();
-        let codeOr = 'REQUEST_FAILED';
-        let message = 'The request failed. Please try again.';
-        try {
-          const data = text ? (JSON.parse(text) as { code?: string; message?: string }) : {};
-          if (data.code) codeOr = data.code;
-          if (data.message) message = data.message;
-        } catch {
-          // keep defaults
-        }
-        throw new ApiError(response.status, codeOr, message);
-      }
-      return ((await response.json()) as { state: RoomState }).state;
-    }
     return sendRoomMessage(normalized, session.token, {
       clientId,
       ...(input.text !== undefined ? { text: input.text } : {}),
       ...(input.audio !== undefined ? { audio: input.audio } : {}),
       ...(input.duration !== undefined ? { durationSeconds: input.duration } : {}),
+      ...(input.turnToken !== undefined ? { turnToken: input.turnToken } : {}),
     });
   }
 
@@ -513,7 +475,7 @@ class RealTransport implements Transport {
     return URL.createObjectURL(blob);
   }
 
-  async summarize(code: string): Promise<RoomSummary> {
+  async summarize(code: string, recapLanguage?: 'en' | 'self'): Promise<RoomSummary> {
     const normalized = normalizeCode(code);
     const session = loadSession(normalized);
     if (!session) {
@@ -523,7 +485,7 @@ class RealTransport implements Transport {
         'Your session for this channel is missing. Please join again.',
       );
     }
-    return summarizeRoom(normalized, session.token);
+    return summarizeRoom(normalized, session.token, recapLanguage);
   }
 
   async fetchSummaryAudio(code: string, summaryId: string): Promise<Blob> {

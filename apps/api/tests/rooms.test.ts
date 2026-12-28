@@ -237,6 +237,7 @@ describe('member registration and sessions', () => {
         name: 'Riya',
         language: 'hi',
         role: 'organizer',
+        voicePreset: null,
       });
       expect(typeof body.token).toBe('string');
       expect(body.token?.length ?? 0).toBeGreaterThan(20);
@@ -388,11 +389,14 @@ describe('member profile updates and leaving', () => {
       });
 
       expect(response.statusCode).toBe(200);
+      // Role is server-assigned (first joiner = organizer) and profile
+      // updates cannot change it.
       expect(response.json<{ member: Member }>().member).toEqual({
         id: memberId,
         name: 'Riya K',
         language: 'te',
-        role: 'volunteer',
+        role: 'organizer',
+        voicePreset: null,
       });
 
       const state = await app.inject({
@@ -545,6 +549,7 @@ describe('member profile updates and leaving', () => {
         name: 'Riya Again',
         language: 'te',
         role: 'organizer',
+        voicePreset: null,
       });
 
       const restored = await app.inject({

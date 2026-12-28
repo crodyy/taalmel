@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Poppins } from "next/font/google";
 import "./globals.css";
-import { HomeIcon, LogoIcon, UserIcon } from "@/components/Icons";
+import AppNav from "@/components/AppNav";
 
 /**
  * Typeface: Poppins — the closest free match to Google Sans (geometric,
@@ -40,18 +40,8 @@ export default function RootLayout({ children }: { children: ReactNode }) {
             <img className="topbar__logo" src="/logo.png" alt="Taalmel" width={1543} height={753} />
           </a>
         </header>
+        <AppNav />
         <main className="main">{children}</main>
-        <nav className="dock" aria-label="Main">
-          <a className="dock__item" href="/" aria-label="Channels">
-            <HomeIcon className="dock__icon" width={19} height={19} />
-          </a>
-          <a className="dock__brand" href="/" aria-label="Taalmel home">
-            <LogoIcon width={17} height={17} />
-          </a>
-          <a className="dock__item" href="/account" aria-label="Account">
-            <UserIcon className="dock__icon" width={19} height={19} />
-          </a>
-        </nav>
       </body>
     </html>
   );

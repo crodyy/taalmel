@@ -78,3 +78,34 @@ export function rememberRoom(code: string, name: string) {
   localStorage.setItem(RECENT_KEY, JSON.stringify(rooms.slice(0, 12)));
 }
 
+export type VoicePreset = 'male' | 'female';
+export type RecapLanguage = 'en' | 'self';
+
+const VOICE_PRESET_KEY = 'taalmel:voicePreset';
+const RECAP_LANGUAGE_KEY = 'taalmel:recapLanguage';
+
+export function loadVoicePreset(): VoicePreset | null {
+  try {
+    const raw = localStorage.getItem(VOICE_PRESET_KEY);
+    return raw === 'male' || raw === 'female' ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveVoicePreset(preset: VoicePreset) {
+  localStorage.setItem(VOICE_PRESET_KEY, preset);
+}
+
+export function loadRecapLanguage(): RecapLanguage {
+  try {
+    return localStorage.getItem(RECAP_LANGUAGE_KEY) === 'en' ? 'en' : 'self';
+  } catch {
+    return 'self';
+  }
+}
+
+export function saveRecapLanguage(value: RecapLanguage) {
+  localStorage.setItem(RECAP_LANGUAGE_KEY, value);
+}
+

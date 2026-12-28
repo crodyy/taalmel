@@ -45,9 +45,17 @@ interface Props {
   me: Member;
   onCreateTask?: (message: Message) => void;
   resolveAudioUrl?: (message: Message, kind: "original" | Language) => Promise<string>;
+  /** Autoplay (playback queue) is currently playing this message. */
+  isPlaying?: boolean;
+  /** Label shown while `isPlaying` (defaults to "Playing…"). */
+  playingLabel?: string;
+  /** Manual playback started (autoplay queue should pause). */
+  onManualPlayStart?: () => void;
+  /** Manual playback ended (autoplay queue may resume). */
+  onManualPlayEnd?: () => void;
 }
 
-export default function MessageItem({ message, members, me, onCreateTask, resolveAudioUrl }: Props) {
+export default function MessageItem({ message, members, me, onCreateTask, resolveAudioUrl, isPlaying, playingLabel, onManualPlayStart, onManualPlayEnd }: Props) {
   const [playing, setPlaying] = useState<"mine" | "original" | null>(null);
   const sender = members.find((m) => m.id === message.senderId);
   const own = message.senderId === me.id;
@@ -69,6 +77,7 @@ export default function MessageItem({ message, members, me, onCreateTask, resolv
       : `chip--${chipStatus}`;
 
   const play = async (which: "mine" | "original") => {
+    onManualPlayStart?.();
     setPlaying(which);
     const speakFallback = () => {
       if (which === "original") speak(message.sourceText, message.sourceLanguage);
@@ -85,7 +94,10 @@ export default function MessageItem({ message, members, me, onCreateTask, resolv
     } catch {
       speakFallback();
     }
-    window.setTimeout(() => setPlaying(null), 1800);
+    window.setTimeout(() => {
+      setPlaying(null);
+      onManualPlayEnd?.();
+    }, 1800);
   };
 
   return (
@@ -126,12 +138,19 @@ export default function MessageItem({ message, members, me, onCreateTask, resolv
           </p>
         )}
 
-        <div className="row">
-          <button type="button" className="linkbtn icontext" onClick={() => void play("mine")} disabled={playing !== null}>
-            <PlayIcon width={13} height={13} /> {playing === "mine" ? "Playing…" : "Play"}
+        <div className="row" aria-live="polite">
+          <button
+            type="button"
+            className="linkbtn icontext"
+            onClick={() => void play("mine")}
+            disabled={playing !== null || isPlaying}
+            aria-pressed={playing === "mine" || !!isPlaying}
+            style={{ minHeight: 44, ...(isPlaying ? { color: "var(--accent)", fontWeight: 700 } : {}) }}
+          >
+            <PlayIcon width={13} height={13} /> {playing === "mine" ? "Playing…" : isPlaying ? (playingLabel ?? "Playing…") : "Play"}
           </button>
           {message.sourceText && (
-            <button type="button" className="linkbtn icontext" onClick={() => void play("original")} disabled={playing !== null}>
+            <button type="button" className="linkbtn icontext" onClick={() => void play("original")} disabled={playing !== null || isPlaying} style={{ minHeight: 44 }} aria-label="Play original">
               <PlayIcon width={13} height={13} /> {playing === "original" ? "Playing…" : "Play original"}
             </button>
           )}

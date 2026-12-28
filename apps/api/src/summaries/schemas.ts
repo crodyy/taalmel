@@ -139,19 +139,12 @@ export function parseStructuredSummary(
     );
   }
 
-  const sourceMessageIds = [...new Set(result.data.source_message_ids)];
-
-  for (const id of sourceMessageIds) {
-    if (!validMessageIds.has(id)) {
-      throw new SummaryValidationError(
-        502,
-        'SUMMARY_INVALID_SOURCE_IDS',
-        `Summary referenced unknown source message id: ${id}`,
-        'source_message_ids',
-        'unknown_source_id',
-      );
-    }
-  }
+  // Live 105B frequently garbles long opaque message ids even when told to
+  // copy them exactly. Unknown ids are dropped (never trusted as links);
+  // the schema-valid summary itself is kept. See HANDOFF live-recap note.
+  const sourceMessageIds = [...new Set(result.data.source_message_ids)].filter((id) =>
+    validMessageIds.has(id),
+  );
 
   return {
     headline: result.data.headline,

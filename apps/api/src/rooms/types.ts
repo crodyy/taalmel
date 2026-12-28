@@ -18,11 +18,14 @@ export const ROLE_VALUES = ['organizer', 'volunteer'] as const;
 
 export type Role = (typeof ROLE_VALUES)[number];
 
+export type VoicePreset = 'male' | 'female';
+
 export interface Member {
   id: string;
   name: string;
   language: Language;
   role: Role;
+  voicePreset?: VoicePreset | null;
 }
 
 export interface RoomState {
@@ -107,6 +110,7 @@ export interface StoredMessage {
   status: string;
   roomSeq: number;
   attempts: number;
+  voicePreset: VoicePreset | null;
   audio: Buffer | null;
   audioContentType: string | null;
   durationSeconds: number | null;
@@ -124,6 +128,7 @@ export interface NewMessageInput {
   durationSeconds: number | null;
   status?: string;
   attempts?: number;
+  voicePreset?: VoicePreset | null;
   createdAt?: string;
 }
 
@@ -183,6 +188,7 @@ export interface RoomRecord {
   code: string;
   name: string;
   createdAt: string;
+  createdByMemberId: string | null;
   floorMemberId: string | null;
   floorTurnToken: number;
   floorExpiresAt: string | null;
@@ -195,6 +201,7 @@ export interface StoredMember {
   name: string;
   language: Language;
   role: Role;
+  voicePreset: VoicePreset | null;
   sessionTokenHash: string;
   joinedAt: string;
   updatedAt: string;
@@ -227,6 +234,7 @@ export interface GuestJoinInput {
   roomId: string;
   name: string;
   role: Role;
+  voicePreset?: VoicePreset | null;
   language: Language;
   historyAfterSeq: number;
   sessionTokenHash: string;
@@ -249,12 +257,14 @@ export interface MemberProfilePatch {
   name?: string | undefined;
   language?: Language | undefined;
   role?: Role | undefined;
+  voicePreset?: VoicePreset | null | undefined;
 }
 
 export interface NewStoredMemberInput extends MemberProfileInput {
   roomId: string;
   memberId: string;
   sessionTokenHash: string;
+  voicePreset?: VoicePreset | null;
 }
 
 export interface AuthenticatedMember {
@@ -263,7 +273,11 @@ export interface AuthenticatedMember {
 }
 
 export interface RoomStore {
-  createRoom(input: { code: string; name: string }): Promise<RoomRecord>;
+  createRoom(input: {
+    code: string;
+    name: string;
+    createdByMemberId?: string | null;
+  }): Promise<RoomRecord>;
   findRoomByCode(code: string): Promise<RoomRecord | null>;
   findRoomById(roomId: string): Promise<RoomRecord | null>;
   findMember(roomId: string, memberId: string): Promise<StoredMember | null>;
@@ -362,5 +376,6 @@ export function toMember(member: StoredMember): Member {
     name: member.name,
     language: member.language,
     role: member.role,
+    voicePreset: member.voicePreset ?? null,
   };
 }

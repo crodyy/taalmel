@@ -44,6 +44,7 @@ import {
   type StoredGuest,
   type StoredMember,
   type StoredSummary,
+  type VoicePreset,
 } from './types.js';
 
 const MAX_ROOM_CODE_ATTEMPTS = 8;
@@ -204,12 +205,19 @@ export class RoomService {
     await this.store.close();
   }
 
-  async createRoom(name: string): Promise<{ code: string; name: string }> {
+  async createRoom(
+    name: string,
+    createdByMemberId?: string | null,
+  ): Promise<{ code: string; name: string }> {
     for (let attempt = 0; attempt < MAX_ROOM_CODE_ATTEMPTS; attempt += 1) {
       const code = this.generateCode();
 
       try {
-        const room = await this.store.createRoom({ code, name });
+        const room = await this.store.createRoom({
+          code,
+          name,
+          createdByMemberId: createdByMemberId ?? null,
+        });
         return { code: room.code, name: room.name };
       } catch (error) {
         if (error instanceof DuplicateRoomCodeError) {
@@ -269,10 +277,53 @@ export class RoomService {
 
   async getGuestSession(
     token: string | null,
-  ): Promise<{ guest: StoredGuest; activeMembership: StoredMember | null }> {
+  ): Promise<{
+    guest: StoredGuest;
+    activeMembership: StoredMember | null;
+    activeRoomCode: string | null;
+  }> {
     const guest = await this.resolveGuestSession(token);
     const activeMembership = await this.store.findActiveMemberByGuest(guest.id);
-    return { guest, activeMembership };
+    const activeRoom =
+      activeMembership === null
+        ? null
+        : await this.store.findRoomById(activeMembership.roomId);
+    return { guest, activeMembership, activeRoomCode: activeRoom?.code ?? null };
+  }
+
+  /** Identity of a room creator for server-side role assignment, if any. */
+  async resolveCreatorId(
+    guestToken: string | null,
+    bearerToken: string | null,
+  ): Promise<string | null> {
+    if (guestToken !== null && guestToken.trim() !== '') {
+      try {
+        const guest = await this.resolveGuestSession(guestToken);
+        return guest.id;
+      } catch {
+        return null;
+      }
+    }
+    if (bearerToken !== null && bearerToken.trim() !== '') {
+      const authenticated = await this.store.findActiveMemberByTokenHash(
+        hashSessionToken(bearerToken),
+      );
+      return authenticated?.member.memberId ?? null;
+    }
+    return null;
+  }
+
+  /**
+   * Server-assigned room role: the room creator is organizer; when no creator
+   * was recorded (legacy/test rooms), the first active joiner is organizer.
+   * Client-supplied roles never take effect.
+   */
+  private async resolveJoinRole(room: RoomRecord, memberId: string) {
+    if (room.createdByMemberId !== null) {
+      return room.createdByMemberId === memberId ? 'organizer' : 'volunteer';
+    }
+    const active = await this.store.listActiveMembers(room.id);
+    return active.length === 0 ? 'organizer' : 'volunteer';
   }
 
   async revokeGuestSession(token: string | null): Promise<void> {
@@ -302,7 +353,8 @@ export class RoomService {
         guestId: guest.id,
         roomId: room.id,
         name: guest.name,
-        role: guest.role,
+        role: existing.role,
+        voicePreset: existing.voicePreset,
         language,
         historyAfterSeq: existing.historyAfterSeq,
         sessionTokenHash: hashSessionToken(rotatedToken),
@@ -333,7 +385,8 @@ export class RoomService {
       guestId: guest.id,
       roomId: room.id,
       name: guest.name,
-      role: guest.role,
+      role: existing !== null ? existing.role : await this.resolveJoinRole(room, guest.id),
+      voicePreset: existing?.voicePreset ?? null,
       language,
       historyAfterSeq: await this.store.maxMessageSeq(room.id),
       sessionTokenHash: hashSessionToken(rawToken),
@@ -402,7 +455,7 @@ export class RoomService {
           memberId: input.id,
           name: input.name,
           language: input.language,
-          role: input.role,
+          role: existing.role,
         });
         await this.touch(room.id);
 
@@ -433,7 +486,8 @@ export class RoomService {
         memberId: input.id,
         name: input.name,
         language: input.language,
-        role: input.role,
+        role: await this.resolveJoinRole(room, input.id),
+        voicePreset: input.voicePreset ?? null,
         sessionTokenHash,
       });
       await this.touch(room.id);
@@ -486,8 +540,9 @@ export class RoomService {
     if (patch.language !== undefined) {
       input.language = patch.language;
     }
-    if (patch.role !== undefined) {
-      input.role = patch.role;
+    // Role is server-assigned at join time; profile updates never change it.
+    if (patch.voicePreset !== undefined) {
+      input.voicePreset = patch.voicePreset;
     }
 
     const updated = await this.store.updateMember(input);
@@ -781,6 +836,7 @@ export class RoomService {
           durationSeconds: input.durationSeconds ?? null,
           status: 'pending',
           attempts: 0,
+          voicePreset: member.voicePreset ?? null,
         },
         languages: eligibleLanguages,
         floor: { roomId: room.id, memberId: member.memberId, turnToken: input.turnToken },
@@ -815,10 +871,11 @@ export class RoomService {
       durationSeconds: input.durationSeconds ?? null,
       status: 'ready',
       attempts: 0,
+      voicePreset: member.voicePreset ?? null,
     });
 
     await mapLimit(eligibleLanguages, 3, async (language) => {
-      const out = await this.renderLanguage(sourceText, sourceLanguage, language);
+      const out = await this.renderLanguage(sourceText, sourceLanguage, language, member.voicePreset);
       await this.store.upsertRendition({
         messageId: stored.id,
         language,
@@ -885,6 +942,7 @@ export class RoomService {
     sourceText: string,
     sourceLanguage: Language,
     language: Language,
+    voicePreset?: VoicePreset | null,
   ): Promise<{
     text: string;
     textLanguage: Language;
@@ -934,7 +992,7 @@ export class RoomService {
         await synthesizeSpeech(this.sarvamClient, {
           text,
           languageCode: language,
-          speaker: ttsSpeakerFor(language),
+          speaker: ttsSpeakerFor(language, voicePreset ?? null),
         })
       ).audio;
       return { text, textLanguage, status: 'ready', audio };
@@ -1017,7 +1075,7 @@ export class RoomService {
           status: 'translating',
           audio: null,
         });
-        const out = await this.renderLanguage(sourceText, sourceLanguage, r.language);
+        const out = await this.renderLanguage(sourceText, sourceLanguage, r.language, msg.voicePreset);
         await this.store.upsertRendition({
           messageId: msg.id,
           language: r.language,
@@ -1096,11 +1154,15 @@ export class RoomService {
     return found.audio;
   }
 
-  async summarize(code: string, token: string | null): Promise<RoomSummaryResponse> {
+  async summarize(
+    code: string,
+    token: string | null,
+    recapLanguage?: 'en' | 'self',
+  ): Promise<RoomSummaryResponse> {
     const room = await this.requireRoom(code);
     const member = await this.requireSession(room, token);
     const windowMinutes = SUMMARY_WINDOW_MINUTES;
-    const targetLanguage = member.language;
+    const targetLanguage = recapLanguage === 'en' ? 'en' : member.language;
     const nowMs = this.now();
 
     const [messages, tasks, members] = await Promise.all([

@@ -2,9 +2,9 @@
 
 import { Suspense, useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import type { Language, Member, Role } from '@/lib/types';
+import type { Language, Member } from '@/lib/types';
 import { LANGUAGES } from '@/lib/types';
-import { loadProfile, loadSession, rememberRoom, uid } from '@/lib/profile';
+import { loadProfile, loadSession, loadVoicePreset, rememberRoom, uid } from '@/lib/profile';
 import { transport } from '@/lib/transport';
 import { apiErrorMessage } from '@/lib/api';
 
@@ -17,7 +17,6 @@ function JoinInner() {
   const [memberCount, setMemberCount] = useState<number | null>(null);
   const [name, setName] = useState('');
   const [language, setLanguage] = useState<Language>('hi');
-  const [role, setRole] = useState<Role>('volunteer');
   const [loadingPreview, setLoadingPreview] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -29,7 +28,6 @@ function JoinInner() {
     if (source) {
       setName(source.name);
       setLanguage(source.language);
-      setRole(source.role);
     }
 
     let active = true;
@@ -62,25 +60,24 @@ function JoinInner() {
     setError('');
 
     const existing = loadSession(code);
-    const member: Member = {
+    const voicePreset = loadVoicePreset();
+    const member = {
       // Reuse this tab's session across refreshes; a new tab gets a new identity.
       id: existing?.member.id ?? uid(),
       name: name.trim() || 'You',
       language,
-      role,
-    };
+      // Role is assigned by the server (creator = organizer, invitee = volunteer).
+      role: existing?.member.role ?? loadProfile()?.role ?? 'volunteer',
+      ...(voicePreset ? { voicePreset } : {}),
+    } as Member;
 
     try {
       let saved = await transport.join(code, member);
-      if (
-        saved.name !== member.name ||
-        saved.language !== member.language ||
-        saved.role !== member.role
-      ) {
+      if (saved.name !== member.name || saved.language !== member.language) {
         saved = await transport.updateMember(code, member);
       }
       rememberRoom(code, roomName);
-      router.push(`/room?room=${code}`);
+      router.push('/room');
     } catch (err) {
       setError(apiErrorMessage(err));
       setSubmitting(false);
@@ -127,13 +124,7 @@ function JoinInner() {
             ))}
           </select>
         </label>
-        <label>
-          Role
-          <select value={role} onChange={(e) => setRole(e.target.value as Role)}>
-            <option value="organizer">Organizer</option>
-            <option value="volunteer">Volunteer</option>
-          </select>
-        </label>
+        <p className="muted">Your role is assigned by the server when you join.</p>
         <div className="stack">
           <button type="submit" className="btn btn--primary" disabled={submitting}>
             {submitting ? 'Joining…' : 'Enter channel'}

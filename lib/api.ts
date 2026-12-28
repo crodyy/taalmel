@@ -57,6 +57,27 @@ export interface UpdateMemberInput {
   name?: string;
   language?: Language;
   role?: Role;
+  voicePreset?: 'male' | 'female' | null;
+}
+
+/** Pings the health endpoint (same-origin base resolution as other calls) to wake a sleeping free-tier server. Throws on failure/timeout. */
+export async function pingHealth(timeoutMs = 8000): Promise<void> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(`${httpBaseUrl()}/api/v1/health`, {
+      credentials: 'include',
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      throw new ApiError(response.status, 'HEALTH_FAILED', 'The server is not ready yet.');
+    }
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    throw new ApiError(0, 'NETWORK_ERROR', 'Unable to reach the server. Check your connection and try again.');
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 async function request<T>(
@@ -141,6 +162,7 @@ export function joinRoom(code: string, member: Member, token?: string): Promise<
 export interface GuestSession {
   guest: { id: string; name: string; role: string };
   expiresAt: string;
+  activeRoomCode: string | null;
 }
 
 /** Creates (or reuses server-side) the browser guest session; sets the HttpOnly cookie. */
@@ -183,7 +205,10 @@ export async function updateMember(
     {
       method: 'PATCH',
       token,
-      body: patch,
+      body: {
+        ...patch,
+        ...(patch.voicePreset !== undefined ? { voicePreset: patch.voicePreset } : {}),
+      },
     },
   );
   return result.member;
@@ -222,10 +247,11 @@ async function sendAndParseError(response: Response): Promise<void> {
 export async function sendRoomMessage(
   code: string,
   token: string,
-  input: { clientId: string; text?: string; audio?: Blob; durationSeconds?: number },
+  input: { clientId: string; text?: string; audio?: Blob; durationSeconds?: number; turnToken?: number },
 ): Promise<RoomState> {
   const form = new FormData();
   form.set('clientId', input.clientId);
+  if (input.turnToken !== undefined) form.set('turnToken', String(input.turnToken));
   if (input.text !== undefined) form.set('text', input.text);
   if (input.durationSeconds !== undefined) form.set('durationSeconds', String(input.durationSeconds));
   if (input.audio !== undefined) {
@@ -289,10 +315,15 @@ export function respondTask(
   );
 }
 
-export function summarizeRoom(code: string, token: string): Promise<RoomSummary> {
+export function summarizeRoom(
+  code: string,
+  token: string,
+  recapLanguage?: 'en' | 'self',
+): Promise<RoomSummary> {
   return request<RoomSummary>(`/api/v1/rooms/${encodeURIComponent(code)}/summary`, {
     method: 'POST',
     token,
+    ...(recapLanguage !== undefined ? { body: { recapLanguage } } : {}),
   });
 }
 

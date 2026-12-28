@@ -21,6 +21,7 @@ function makeMockRoomService(token: string | null): RoomService {
       name: 'Riya',
       language: 'hi',
       role: 'organizer',
+      voicePreset: null,
       sessionTokenHash: createHash('sha256').update(token ?? '').digest('hex'),
       joinedAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),

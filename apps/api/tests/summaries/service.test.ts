@@ -33,6 +33,7 @@ function member(overrides: Partial<StoredMember> & { memberId: string; name: str
     roomId: 'room-1',
     language: 'hi',
     role: 'volunteer',
+    voicePreset: null,
     sessionTokenHash: 'a'.repeat(64),
     joinedAt: '2026-12-28T10:00:00.000Z',
     updatedAt: '2026-12-28T10:00:00.000Z',
@@ -327,7 +328,7 @@ describe('generateStructuredSummary', () => {
     expect(suppliedText.startsWith('Keep this name and number: Riya 5pm')).toBe(true);
   });
 
-  it('rejects source message IDs that were not supplied to the model', async () => {
+  it('drops source message IDs that were not supplied to the model (live 105B garbles long ids)', async () => {
     const client = createMockSarvamClient({
       completionsV2: vi.fn(async () =>
         chatCompletion(
@@ -343,13 +344,36 @@ describe('generateStructuredSummary', () => {
       ),
     }).client;
 
-    await expect(
-      generateStructuredSummary(client, {
-        messages: [message({ id: 'm1' })],
-        members: [],
-        windowMinutes: 30,
-      }),
-    ).rejects.toMatchObject({ code: 'SUMMARY_INVALID_SOURCE_IDS', statusCode: 502 });
+    const summary = await generateStructuredSummary(client, {
+      messages: [message({ id: 'm1' })],
+      members: [],
+      windowMinutes: 30,
+    });
+    expect(summary.sourceMessageIds).toEqual(['m1']);
+  });
+
+  it('keeps a schema-valid summary with zero sources when every id was garbled', async () => {
+    const client = createMockSarvamClient({
+      completionsV2: vi.fn(async () =>
+        chatCompletion(
+          JSON.stringify({
+            headline: 'Headline',
+            overview: 'Overview.',
+            key_updates: [],
+            decisions: [],
+            action_items: [],
+            source_message_ids: ['garbled-0000-1111', 'garbled-2222-3333'],
+          }),
+        ),
+      ),
+    }).client;
+
+    const summary = await generateStructuredSummary(client, {
+      messages: [message({ id: 'm1' })],
+      members: [],
+      windowMinutes: 30,
+    });
+    expect(summary.sourceMessageIds).toEqual([]);
   });
 
   it('deduplicates repeated valid source message IDs', async () => {

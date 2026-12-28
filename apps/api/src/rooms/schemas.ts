@@ -55,13 +55,27 @@ export const updateMemberBodySchema = z
   .object({
     name: memberNameSchema.optional(),
     language: languageSchema.optional(),
+    // Accepted for compatibility but ignored: role is assigned server-side.
     role: roleSchema.optional(),
+    voicePreset: z.enum(['male', 'female']).nullable().optional(),
   })
   .strict()
   .refine(
-    (body) => body.name !== undefined || body.language !== undefined || body.role !== undefined,
+    (body) =>
+      body.name !== undefined ||
+      body.language !== undefined ||
+      body.role !== undefined ||
+      body.voicePreset !== undefined,
     { message: 'at least one field is required' },
   );
+
+export const summaryBodySchema = z
+  .object({
+    // Legacy field: accepted and ignored (profile language always wins).
+    language: languageSchema.optional(),
+    recapLanguage: z.enum(['en', 'self']).optional(),
+  })
+  .strict();
 
 /** Multipart (or JSON) fields for sending a message. */
 export const sendMessageFieldsSchema = z

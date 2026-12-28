@@ -1,33 +1,71 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { loadProfile, loadRecentRooms, rememberRoom, type RecentRoom } from "@/lib/profile";
+import { loadProfile, rememberRoom } from "@/lib/profile";
 import { transport } from "@/lib/transport";
-import { apiErrorMessage } from "@/lib/api";
-import { PlusIcon, UsersIcon } from "@/components/Icons";
+import { apiErrorMessage, fetchGuestSessionMe, pingHealth } from "@/lib/api";
+
+type Health = "pending" | "ok" | "failed";
 
 export default function LobbyPage() {
   const router = useRouter();
   const [ready, setReady] = useState(false);
-  const [recent, setRecent] = useState<RecentRoom[]>([]);
   const [roomName, setRoomName] = useState("Main Gate Crew");
   const [joinCode, setJoinCode] = useState("");
-  const [copied, setCopied] = useState("");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
   const [panel, setPanel] = useState<"create" | "join" | null>(null);
+  const [health, setHealth] = useState<Health>("pending");
+  const [slow, setSlow] = useState(false);
+  const [activeRoom, setActiveRoom] = useState<string | null>(null);
+  const pingRun = useRef(0);
+
+  const checkHealth = useCallback(async () => {
+    const run = ++pingRun.current;
+    setHealth("pending");
+    setSlow(false);
+    const timer = window.setTimeout(() => {
+      if (pingRun.current === run) setSlow(true);
+    }, 2500);
+    try {
+      await pingHealth();
+      if (pingRun.current !== run) return;
+      setHealth("ok");
+    } catch {
+      if (pingRun.current !== run) return;
+      setHealth("failed");
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }, []);
 
   useEffect(() => {
     if (!loadProfile()) {
       router.replace("/account");
       return;
     }
-    setRecent(loadRecentRooms());
     setReady(true);
-  }, [router]);
+    void checkHealth();
+    let active = true;
+    fetchGuestSessionMe()
+      .then((me) => {
+        if (active) setActiveRoom(me.activeRoomCode ?? null);
+      })
+      .catch(() => {
+        if (active) setActiveRoom(null);
+      });
+    return () => {
+      active = false;
+      pingRun.current += 1;
+    };
+  }, [router, checkHealth]);
 
   if (!ready) return <p className="muted">Loading…</p>;
+
+  const healthPending = health === "pending";
+  const showWake = health === "failed" || (healthPending && slow);
 
   const create = async () => {
     const name = roomName.trim();
@@ -62,41 +100,80 @@ export default function LobbyPage() {
     router.push(`/join?room=${code}`);
   };
 
-  const copyInvite = async (code: string) => {
-    const link = `${window.location.origin}/join?room=${code}`;
-    try {
-      await navigator.clipboard.writeText(link);
-      setCopied(code);
-    } catch {
-      setCopied("");
-      window.prompt("Copy this invite link:", link);
-    }
+  const toggle = (next: "create" | "join") => {
+    setError("");
+    setPanel(panel === next ? null : next);
   };
 
   return (
     <div>
       <h1>Channels</h1>
 
-      <div className="tiles">
-        <button
-          type="button"
-          className={`tile ${panel === "create" ? "tile--active" : ""}`}
-          aria-expanded={panel === "create"}
-          onClick={() => { setError(""); setPanel(panel === "create" ? null : "create"); }}
-        >
-          <PlusIcon width={46} height={46} />
-          <span className="tile__label">Create channel</span>
-        </button>
-        <button
-          type="button"
-          className={`tile ${panel === "join" ? "tile--active" : ""}`}
-          aria-expanded={panel === "join"}
-          onClick={() => { setError(""); setPanel(panel === "join" ? null : "join"); }}
-        >
-          <UsersIcon width={42} height={42} />
-          <span className="tile__label">Join channel</span>
-        </button>
-      </div>
+      {activeRoom && (
+        <section className="card" aria-label="Active room">
+          <h2>You&apos;re in room {activeRoom}</h2>
+          <div className="stack">
+            <Link href="/room" className="btn btn--primary">
+              Open room
+            </Link>
+          </div>
+        </section>
+      )}
+
+      {showWake && (
+        <section className="card" role="status">
+          <p style={{ marginTop: 0 }}>
+            Free server waking up — this can take about a minute. Your entries stay here.
+          </p>
+          <div className="stack">
+            <button type="button" className="btn" onClick={() => void checkHealth()}>
+              Retry connection
+            </button>
+          </div>
+        </section>
+      )}
+
+      <section className="card">
+        <h2>Organizer</h2>
+        <p className="muted" style={{ marginTop: 0 }}>
+          Create a channel, or join one with a code.
+        </p>
+        <div className="row">
+          <button
+            type="button"
+            className="btn btn--primary"
+            aria-expanded={panel === "create"}
+            onClick={() => toggle("create")}
+          >
+            Create channel
+          </button>
+          <button
+            type="button"
+            className="btn"
+            aria-expanded={panel === "join"}
+            onClick={() => toggle("join")}
+          >
+            Join with code
+          </button>
+        </div>
+      </section>
+
+      <section className="card">
+        <h2>Volunteer or Judge</h2>
+        <p className="muted" style={{ marginTop: 0 }}>
+          Join by invite — enter the code or link your organizer sent you.
+        </p>
+        <div className="row">
+          <button
+            type="button"
+            className="btn btn--primary"
+            aria-expanded={panel === "join"}
+            onClick={() => toggle("join")}
+          >
+            Join by invite
+          </button>
+        </div>
+      </section>
 
       {panel === "create" && (
         <section className="card">
@@ -109,7 +186,7 @@ export default function LobbyPage() {
             <button
               type="button"
               className="btn btn--primary"
-              disabled={creating}
+              disabled={creating || health !== "ok"}
               onClick={() => void create()}
             >
               {creating ? "Creating…" : "Create & join"}
@@ -140,7 +217,7 @@ export default function LobbyPage() {
             <button
               type="button"
               className="btn btn--primary"
-              disabled={!joinCode.trim()}
+              disabled={!joinCode.trim() || health !== "ok"}
               onClick={join}
             >
               Continue to join
@@ -152,25 +229,6 @@ export default function LobbyPage() {
             </p>
           )}
         </section>
-      )}
-
-      {recent.length > 0 && (
-        <>
-          <h2 style={{ marginTop: 20 }}>Recent</h2>
-          <ul className="roomlist">
-            {recent.map((r) => (
-              <li key={r.code}>
-                <a href={`/room?room=${r.code}`}>
-                  <span>{r.name}</span>
-                  <span className="muted">{r.code} →</span>
-                </a>
-                <button type="button" className="linkbtn" onClick={() => void copyInvite(r.code)}>
-                  {copied === r.code ? "Invite link copied" : "Copy invite link"}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </>
       )}
     </div>
   );

@@ -14,6 +14,7 @@ import {
   respondBodySchema,
   roomParamsSchema,
   sendMessageFieldsSchema,
+  summaryBodySchema,
   summaryParamsSchema,
   taskParamsSchema,
   updateMemberBodySchema,
@@ -75,6 +76,7 @@ export const roomRoutes: FastifyPluginCallback<RoomRoutesOptions> = (app, option
               language: result.activeMembership.listeningLanguage,
               historyAfterSeq: result.activeMembership.historyAfterSeq,
             },
+      activeRoomCode: result.activeRoomCode,
       expiresAt: result.guest.expiresAt,
     };
   });
@@ -90,7 +92,11 @@ export const roomRoutes: FastifyPluginCallback<RoomRoutesOptions> = (app, option
 
   app.post('/rooms', async (request, reply) => {
     const body = parseInput(createRoomBodySchema, request.body);
-    const room = await roomService.createRoom(body.name);
+    const createdByMemberId = await roomService.resolveCreatorId(
+      guestTokenFrom(request),
+      extractBearerToken(request.headers.authorization),
+    );
+    const room = await roomService.createRoom(body.name, createdByMemberId);
 
     reply.status(201);
     return { code: room.code, name: room.name };
@@ -267,7 +273,8 @@ export const roomRoutes: FastifyPluginCallback<RoomRoutesOptions> = (app, option
   app.post('/rooms/:code/summary', async (request) => {
     const { code } = parseInput(roomParamsSchema, request.params);
     const token = extractBearerToken(request.headers.authorization);
-    return roomService.summarize(code, token);
+    const body = parseInput(summaryBodySchema, request.body ?? {});
+    return roomService.summarize(code, token, body.recapLanguage);
   });
 
   app.post('/rooms/:code/summaries/:summaryId/audio', async (request, reply) => {
