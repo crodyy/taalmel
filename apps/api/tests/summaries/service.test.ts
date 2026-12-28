@@ -37,6 +37,9 @@ function member(overrides: Partial<StoredMember> & { memberId: string; name: str
     joinedAt: '2026-12-28T10:00:00.000Z',
     updatedAt: '2026-12-28T10:00:00.000Z',
     leftAt: null,
+    guestId: null,
+    listeningLanguage: 'hi',
+    historyAfterSeq: 0,
     ...overrides,
   };
 }

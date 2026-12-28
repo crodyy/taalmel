@@ -99,6 +99,7 @@ export function createRealtime(
       cors: {
         origin: env.WEB_ORIGINS,
         methods: ['GET', 'POST'],
+        credentials: true,
       },
       connectionStateRecovery: {
         maxDisconnectionDuration: 2 * 60 * 1000,
@@ -151,25 +152,61 @@ export function createRealtime(
     });
   });
 
+  const filterStateForSocket = (state: RoomState, session: SocketSession | undefined): RoomState =>
+    session === undefined
+      ? state
+      : {
+          ...state,
+          messages: state.messages.filter((m) => (m.roomSeq ?? 0) > session.historyAfterSeq),
+        };
+
+  const emitToRoom = async (
+    code: string,
+    send: (socket: TaalmelSocket) => void,
+  ): Promise<void> => {
+    const sockets = await io.in(roomChannel(code)).fetchSockets();
+    for (const socket of sockets) {
+      try {
+        send(socket as unknown as TaalmelSocket);
+      } catch (error) {
+        app.log.error({ err: error }, 'Socket emit failed');
+      }
+    }
+  };
+
   const publisher: RealtimePublisher = {
     publishMemberJoined(code, member, state) {
-      io.to(roomChannel(code)).emit('member:joined', { member, state });
+      void emitToRoom(code, (socket) => {
+        socket.emit('member:joined', {
+          member,
+          state: filterStateForSocket(state, socket.data.session),
+        });
+      });
     },
 
     publishMemberUpdated(code, member, state) {
-      io.to(roomChannel(code)).emit('member:updated', { member, state });
+      void emitToRoom(code, (socket) => {
+        socket.emit('member:updated', {
+          member,
+          state: filterStateForSocket(state, socket.data.session),
+        });
+      });
     },
 
     publishState(code, state) {
-      io.to(roomChannel(code)).emit('room:state', state);
+      void emitToRoom(code, (socket) => {
+        socket.emit('room:state', filterStateForSocket(state, socket.data.session));
+      });
     },
 
     async publishMemberLeft(code, memberId, state) {
       const channel = roomChannel(code);
-      io.to(channel).emit('member:left', { memberId, state });
-
       const sockets = await io.in(channel).fetchSockets();
       for (const socket of sockets) {
+        socket.emit('member:left', {
+          memberId,
+          state: filterStateForSocket(state, socket.data.session),
+        });
         if (socket.data.session?.memberId === memberId) {
           socket.leave(channel);
           socket.emit('room:error', {

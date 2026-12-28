@@ -25,6 +25,9 @@ function makeMockRoomService(token: string | null): RoomService {
       joinedAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       leftAt: null,
+      guestId: null,
+      listeningLanguage: 'hi',
+      historyAfterSeq: 0,
     };
   });
 

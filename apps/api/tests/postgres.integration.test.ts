@@ -15,8 +15,12 @@ const migrations = [
   '20261227000001_create_messages.sql',
   '20261227000002_create_tasks.sql',
   '20261228000001_create_room_summaries.sql',
-].map((name) => readFileSync(new URL(`../../../supabase/migrations/${name}`, import.meta.url), 'utf8'));
+  '20261228000002_guest_sessions.sql',
+].map((name) =>
+  readFileSync(new URL(`../../../supabase/migrations/${name}`, import.meta.url), 'utf8'),
+);
 
+const guestMigrationSql = migrations.at(-1) ?? '';
 
 describeWithDatabase('PostgreSQL room store integration', () => {
   let adminPool: Pool;
@@ -47,7 +51,9 @@ describeWithDatabase('PostgreSQL room store integration', () => {
   });
 
   beforeEach(async () => {
-    await pool.query('truncate table room_members, rooms cascade');
+    await pool.query(
+      'truncate table socket_credentials, room_members, guest_sessions, rooms cascade',
+    );
   });
 
   afterAll(async () => {
@@ -191,5 +197,156 @@ describeWithDatabase('PostgreSQL room store integration', () => {
     expect(rejoined.token).toBeNull();
     expect(rejoined.joined).toBe(true);
     expect((await service.getPreview(created.code)).memberCount).toBe(1);
+  });
+
+  it('applies the guest-session migration safely over existing legacy rows', async () => {
+    const legacySchema = `taalmel_legacy_${randomBytes(6).toString('hex')}`;
+    await adminPool.query(`create schema "${legacySchema}"`);
+    const legacyPool = new pg.Pool({
+      connectionString: testDatabaseUrl,
+      options: `-c search_path=${legacySchema}`,
+    });
+    try {
+      // Existing (pre-guest) schema + data.
+      for (const migration of migrations.slice(0, -1)) {
+        await legacyPool.query(migration);
+      }
+      const room = await legacyPool.query<{ id: string }>(
+        `insert into rooms (code, name) values ('LEGACY', 'Legacy Room') returning id`,
+      );
+      const roomId = room.rows[0]!.id;
+      await legacyPool.query(
+        `insert into room_members (room_id, member_id, name, language, role, session_token_hash)
+         values ($1, 'legacy-1', 'Legacy Member', 'te', 'volunteer', $2)`,
+        [roomId, 'b'.repeat(64)],
+      );
+      await legacyPool.query(
+        `insert into messages (room_id, client_id, sender_id, source_language, source_text, created_at)
+         values ($1, 'c1', 'legacy-1', 'en', 'first', '2026-12-28T10:00:00Z'),
+                ($1, 'c2', 'legacy-1', 'en', 'second', '2026-12-28T10:01:00Z')`,
+        [roomId],
+      );
+
+      await legacyPool.query(guestMigrationSql);
+      // Idempotent: a second application is a no-op, not an error.
+      await legacyPool.query(guestMigrationSql);
+
+      const member = await legacyPool.query<{
+        guest_id: string | null;
+        listening_language: string;
+        history_after_seq: string;
+      }>(
+        `select guest_id, listening_language, history_after_seq from room_members where member_id = 'legacy-1'`,
+      );
+      expect(member.rows[0]?.guest_id).toBeNull();
+      expect(member.rows[0]?.listening_language).toBe('te');
+      expect(Number(member.rows[0]?.history_after_seq)).toBe(0);
+
+      const seqs = await legacyPool.query<{ source_text: string; room_seq: string }>(
+        `select source_text, room_seq from messages where room_id = $1 order by room_seq asc`,
+        [roomId],
+      );
+      expect(seqs.rows.map((r) => r.source_text)).toEqual(['first', 'second']);
+      expect(Number(seqs.rows[0]?.room_seq)).toBeGreaterThan(0);
+      expect(Number(seqs.rows[1]?.room_seq)).toBeGreaterThan(Number(seqs.rows[0]?.room_seq));
+
+      // New inserts after migration continue past the backfilled sequence.
+      const inserted = await legacyPool.query<{ room_seq: string }>(
+        `insert into messages (room_id, client_id, sender_id, source_language, source_text)
+         values ($1, 'c3', 'legacy-1', 'en', 'third') returning room_seq`,
+        [roomId],
+      );
+      expect(Number(inserted.rows[0]?.room_seq)).toBeGreaterThan(Number(seqs.rows[1]?.room_seq));
+    } finally {
+      await legacyPool.end();
+      await adminPool.query(`drop schema if exists "${legacySchema}" cascade`);
+    }
+  });
+
+  it('leaves exactly one active membership after concurrent guest joins to two rooms', async () => {
+    const service = new RoomService({ store });
+    const roomA = await service.createRoom('Concurrent A');
+    const roomB = await service.createRoom('Concurrent B');
+    const { guest } = await service.createGuestSession({
+      name: 'Concurrent Guest',
+      role: 'volunteer',
+    });
+
+    const results = await Promise.allSettled([
+      service.joinRoomAsGuest(roomA.code, guest, 'hi'),
+      service.joinRoomAsGuest(roomB.code, guest, 'hi'),
+    ]);
+    const failures = results.flatMap((r) => (r.status === 'rejected' ? [r.reason] : []));
+    expect(failures).toEqual([]);
+
+    const active = await store.findActiveMemberByGuest(guest.id);
+    expect(active).not.toBeNull();
+    expect([roomA.code, roomB.code]).toContain(
+      active?.roomId === (await store.findRoomByCode(roomA.code))?.id ? roomA.code : roomB.code,
+    );
+
+    const count = await pool.query<{ count: string }>(
+      `select count(*)::text as count from room_members where guest_id = $1 and left_at is null`,
+      [guest.id],
+    );
+    expect(count.rows[0]?.count).toBe('1');
+    const total =
+      (await store.countActiveMembers((await store.findRoomByCode(roomA.code))!.id)) +
+      (await store.countActiveMembers((await store.findRoomByCode(roomB.code))!.id));
+    expect(total).toBe(1);
+  });
+
+  it('preserves the guest history boundary across reconnect, resets it on leave + rejoin', async () => {
+    const service = new RoomService({ store });
+    const created = await service.createRoom('Boundary room');
+    const legacy = await service.joinRoom(
+      created.code,
+      { id: randomUUID(), name: 'Lead', language: 'en', role: 'organizer' },
+      null,
+    );
+    const legacyToken = legacy.token ?? '';
+
+    await service.sendMessage(created.code, legacyToken, {
+      clientId: randomUUID(),
+      text: 'before guest joins',
+    });
+    const beforeState = await service.getRoomState(created.code, legacyToken);
+    const beforeId = beforeState.messages.at(-1)!.id;
+
+    const { guest } = await service.createGuestSession({
+      name: 'Bounded Guest',
+      role: 'volunteer',
+    });
+    const joined = await service.joinRoomAsGuest(created.code, guest, 'hi');
+    expect(joined.state.messages.map((m) => m.id)).not.toContain(beforeId);
+    const roomRow = (await store.findRoomByCode(created.code))!;
+    const boundary1 = (await store.findMemberByGuest(guest.id, roomRow.id))!.historyAfterSeq;
+    expect(boundary1).toBeGreaterThan(0);
+
+    // Reconnect (same active membership): boundary unchanged, still filtered.
+    const reconnected = await service.joinRoomAsGuest(created.code, guest, 'hi');
+    const boundary2 = (await store.findMemberByGuest(guest.id, roomRow.id))!.historyAfterSeq;
+    expect(boundary2).toBe(boundary1);
+    expect(
+      (await service.getRoomState(created.code, reconnected.token ?? '')).messages.map((m) => m.id),
+    ).not.toContain(beforeId);
+
+    await service.sendMessage(created.code, legacyToken, {
+      clientId: randomUUID(),
+      text: 'after guest joins',
+    });
+    const afterState = await service.getRoomState(created.code, reconnected.token ?? '');
+    const afterId = afterState.messages.at(-1)!.id;
+    expect(afterId).not.toBe(beforeId);
+    expect(afterState.messages.map((m) => m.id)).toContain(afterId);
+    expect(afterState.messages.map((m) => m.id)).not.toContain(beforeId);
+
+    // Leave + rejoin is a new epoch: boundary moves past both messages.
+    await service.leaveRoom(created.code, guest.id, reconnected.token ?? '');
+    const rejoined = await service.joinRoomAsGuest(created.code, guest, 'hi');
+    const boundary3 = (await store.findMemberByGuest(guest.id, roomRow.id))!.historyAfterSeq;
+    expect(boundary3).toBeGreaterThan(boundary1);
+    expect(rejoined.state.messages.map((m) => m.id)).not.toContain(afterId);
+    expect(rejoined.state.messages.map((m) => m.id)).not.toContain(beforeId);
   });
 });

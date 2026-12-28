@@ -13,7 +13,7 @@ import {
   summaryLines,
   summaryUiReducer,
 } from '@/lib/summary';
-import { clearSession, loadRecentRooms, loadSession, uid } from '@/lib/profile';
+import { clearSession, loadRecentRooms, loadSession } from '@/lib/profile';
 import { transport, type ConnectionStatus } from '@/lib/transport';
 import { ApiError, apiErrorMessage } from '@/lib/api';
 import MessageItem from '@/components/MessageItem';
@@ -229,15 +229,11 @@ function RoomInner() {
 
   const createTaskFrom = (message: Message) => {
     void transport
-      .updateTask(code, {
-        id: uid(),
+      .createTask(code, {
         sourceMessageId: message.id,
-        createdBy: me.id,
         action: 'Volunteers needed',
         location: /gate/i.test(message.sourceText) ? 'Main gate' : '',
         headcount: 2,
-        status: 'draft',
-        responses: [],
       })
       .then(setRoom)
       .catch((err) => setError(apiErrorMessage(err)));

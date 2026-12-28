@@ -7,6 +7,17 @@ export function apiBaseUrl(): string {
   return (configured && configured.length > 0 ? configured : DEFAULT_API_URL).replace(/\/+$/, '');
 }
 
+/**
+ * HTTP API origin. Defaults to same-origin (''), so in production requests go
+ * through the Vercel rewrite to the Render API and the guest cookie is
+ * first-party. Local dev sets NEXT_PUBLIC_HTTP_BASE_URL=http://localhost:4000.
+ * Socket.IO keeps using apiBaseUrl() (direct to the API origin).
+ */
+export function httpBaseUrl(): string {
+  const configured = process.env.NEXT_PUBLIC_HTTP_BASE_URL?.trim();
+  return (configured ?? '').replace(/\/+$/, '');
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -62,9 +73,10 @@ async function request<T>(
 
   let response: Response;
   try {
-    response = await fetch(`${apiBaseUrl()}${path}`, {
+    response = await fetch(`${httpBaseUrl()}${path}`, {
       method: options.method ?? 'GET',
       headers,
+      credentials: 'include',
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
     });
   } catch {
@@ -124,6 +136,40 @@ export function joinRoom(code: string, member: Member, token?: string): Promise<
     token,
     body: member,
   });
+}
+
+export interface GuestSession {
+  guest: { id: string; name: string; role: string };
+  expiresAt: string;
+}
+
+/** Creates (or reuses server-side) the browser guest session; sets the HttpOnly cookie. */
+export function createGuestSession(name: string, role: Role): Promise<GuestSession> {
+  return request<GuestSession>('/api/v1/guest-sessions', {
+    method: 'POST',
+    body: { name, role },
+  });
+}
+
+/** Returns the cookie-identified guest session, or throws 401 when absent. */
+export function fetchGuestSessionMe(): Promise<GuestSession> {
+  return request<GuestSession>('/api/v1/guest-sessions/me');
+}
+
+/** Joins as the cookie-identified guest; language locks for the meeting. */
+export function joinRoomAsGuest(code: string, language: Language): Promise<JoinRoomResult> {
+  return request<JoinRoomResult>(`/api/v1/rooms/${encodeURIComponent(code)}/join`, {
+    method: 'POST',
+    body: { language },
+  });
+}
+
+/** Short-lived room-scoped Socket.IO credential, issued after guest validation. */
+export function issueSocketCredential(code: string): Promise<{ token: string; expiresAt: string }> {
+  return request<{ token: string; expiresAt: string }>(
+    `/api/v1/rooms/${encodeURIComponent(code)}/socket-credential`,
+    { method: 'POST', body: {} },
+  );
 }
 
 export async function updateMember(
@@ -187,9 +233,10 @@ export async function sendRoomMessage(
   }
   let response: Response;
   try {
-    response = await fetch(`${apiBaseUrl()}/api/v1/rooms/${encodeURIComponent(code)}/messages`, {
+    response = await fetch(`${httpBaseUrl()}/api/v1/rooms/${encodeURIComponent(code)}/messages`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },
+      credentials: 'include',
       body: form,
     });
   } catch {
@@ -257,10 +304,11 @@ export async function fetchSummaryAudioBlob(
   let response: Response;
   try {
     response = await fetch(
-      `${apiBaseUrl()}/api/v1/rooms/${encodeURIComponent(code)}/summaries/${encodeURIComponent(summaryId)}/audio`,
+      `${httpBaseUrl()}/api/v1/rooms/${encodeURIComponent(code)}/summaries/${encodeURIComponent(summaryId)}/audio`,
       {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
+        credentials: 'include',
       },
     );
   } catch {
@@ -286,8 +334,9 @@ export async function fetchAudioBlob(
       : `/api/v1/rooms/${encodeURIComponent(code)}/messages/${encodeURIComponent(messageId)}/renditions/${encodeURIComponent(kind)}/audio`;
   let response: Response;
   try {
-    response = await fetch(`${apiBaseUrl()}${path}`, {
+    response = await fetch(`${httpBaseUrl()}${path}`, {
       headers: { Authorization: `Bearer ${token}` },
+      credentials: 'include',
     });
   } catch {
     throw new ApiError(0, 'NETWORK_ERROR', 'Unable to reach the server. Check your connection and try again.');

@@ -2,8 +2,10 @@ import type { FastifyPluginCallback } from 'fastify';
 import type { RealtimePublisher } from '../realtime/socket.js';
 import { AppError } from '../errors/app-error.js';
 import {
+  createGuestSessionBodySchema,
   createRoomBodySchema,
   createTaskBodySchema,
+  guestJoinBodySchema,
   joinRoomBodySchema,
   memberParamsSchema,
   messageParamsSchema,
@@ -18,15 +20,73 @@ import {
   updateTaskBodySchema,
 } from '../rooms/schemas.js';
 import type { RoomService } from '../rooms/service.js';
-import { extractBearerToken } from '../rooms/session.js';
+import {
+  buildGuestCookie,
+  buildGuestCookieClear,
+  extractBearerToken,
+  GUEST_COOKIE_NAME,
+  parseCookieHeader,
+} from '../rooms/session.js';
+import type { FastifyRequest } from 'fastify';
 
 export interface RoomRoutesOptions {
   roomService: RoomService;
   publisher: RealtimePublisher;
+  guestCookieSecure: boolean;
+  webOrigins: string[];
 }
 
 export const roomRoutes: FastifyPluginCallback<RoomRoutesOptions> = (app, options, done) => {
   const { roomService, publisher } = options;
+
+  const assertAllowedOrigin = (request: FastifyRequest): void => {
+    const origin = request.headers.origin;
+    if (origin !== undefined && !options.webOrigins.includes(origin)) {
+      throw new AppError(403, 'ORIGIN_NOT_ALLOWED', 'Request origin is not allowed');
+    }
+  };
+
+  const guestTokenFrom = (request: FastifyRequest): string | null =>
+    parseCookieHeader(request.headers.cookie, GUEST_COOKIE_NAME);
+
+  app.post('/guest-sessions', async (request, reply) => {
+    assertAllowedOrigin(request);
+    const body = parseInput(createGuestSessionBodySchema, request.body);
+    const result = await roomService.createGuestSession(body);
+    reply
+      .status(201)
+      .header('Set-Cookie', buildGuestCookie(result.token, { secure: options.guestCookieSecure }));
+    return {
+      guest: { id: result.guest.id, name: result.guest.name, role: result.guest.role },
+      expiresAt: result.guest.expiresAt,
+    };
+  });
+
+  app.get('/guest-sessions/me', async (request) => {
+    const result = await roomService.getGuestSession(guestTokenFrom(request));
+    return {
+      guest: { id: result.guest.id, name: result.guest.name, role: result.guest.role },
+      activeMembership:
+        result.activeMembership === null
+          ? null
+          : {
+              roomId: result.activeMembership.roomId,
+              memberId: result.activeMembership.memberId,
+              language: result.activeMembership.listeningLanguage,
+              historyAfterSeq: result.activeMembership.historyAfterSeq,
+            },
+      expiresAt: result.guest.expiresAt,
+    };
+  });
+
+  app.delete('/guest-sessions/me', async (request, reply) => {
+    assertAllowedOrigin(request);
+    await roomService.revokeGuestSession(guestTokenFrom(request));
+    reply
+      .status(204)
+      .header('Set-Cookie', buildGuestCookieClear({ secure: options.guestCookieSecure }))
+      .send();
+  });
 
   app.post('/rooms', async (request, reply) => {
     const body = parseInput(createRoomBodySchema, request.body);
@@ -49,9 +109,26 @@ export const roomRoutes: FastifyPluginCallback<RoomRoutesOptions> = (app, option
 
   app.post('/rooms/:code/join', async (request) => {
     const { code } = parseInput(roomParamsSchema, request.params);
-    const body = parseInput(joinRoomBodySchema, request.body);
     const token = extractBearerToken(request.headers.authorization);
-    const result = await roomService.joinRoom(code, body, token);
+    const guestToken = guestTokenFrom(request);
+
+    const result =
+      guestToken !== null
+        ? await (async () => {
+            assertAllowedOrigin(request);
+            const body = parseInput(guestJoinBodySchema, request.body);
+            const guest = await roomService.resolveGuestSession(guestToken);
+            return roomService.joinRoomAsGuest(code, guest, body.language);
+          })()
+        : await roomService.joinRoom(code, parseInput(joinRoomBodySchema, request.body), token);
+
+    if (result.switchedFrom !== undefined) {
+      await publisher.publishMemberLeft(
+        result.switchedFrom.code,
+        result.member.id,
+        result.switchedFrom.state,
+      );
+    }
 
     if (result.joined) {
       publisher.publishMemberJoined(result.room.code, result.member, result.state);
@@ -60,6 +137,16 @@ export const roomRoutes: FastifyPluginCallback<RoomRoutesOptions> = (app, option
     return result.token === null
       ? { member: result.member }
       : { member: result.member, token: result.token };
+  });
+
+  app.post('/rooms/:code/socket-credential', async (request) => {
+    const { code } = parseInput(roomParamsSchema, request.params);
+    const guestToken = guestTokenFrom(request);
+    if (guestToken !== null) {
+      assertAllowedOrigin(request);
+    }
+    const bearerToken = extractBearerToken(request.headers.authorization);
+    return roomService.issueSocketCredential(code, guestToken, bearerToken);
   });
 
   app.patch('/rooms/:code/members/:memberId', async (request) => {
@@ -136,15 +223,12 @@ export const roomRoutes: FastifyPluginCallback<RoomRoutesOptions> = (app, option
     return reply.type(contentType).send(audio);
   });
 
-  app.get(
-    '/rooms/:code/messages/:messageId/renditions/:language/audio',
-    async (request, reply) => {
-      const { code, messageId, language } = parseInput(renditionParamsSchema, request.params);
-      const token = extractBearerToken(request.headers.authorization);
-      const audio = await roomService.getRenditionAudio(code, token, messageId, language);
-      return reply.type('audio/wav').send(audio);
-    },
-  );
+  app.get('/rooms/:code/messages/:messageId/renditions/:language/audio', async (request, reply) => {
+    const { code, messageId, language } = parseInput(renditionParamsSchema, request.params);
+    const token = extractBearerToken(request.headers.authorization);
+    const audio = await roomService.getRenditionAudio(code, token, messageId, language);
+    return reply.type('audio/wav').send(audio);
+  });
 
   app.post('/rooms/:code/tasks', async (request, reply) => {
     const { code } = parseInput(roomParamsSchema, request.params);

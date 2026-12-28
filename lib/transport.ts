@@ -3,11 +3,15 @@ import {
   ApiError,
   apiBaseUrl,
   createRoom as createRoomApi,
+  createGuestSession as createGuestSessionApi,
   createTask as createTaskApi,
+  fetchGuestSessionMe as fetchGuestSessionMeApi,
   fetchAudioBlob,
   fetchRoom,
   fetchSummaryAudioBlob,
+  issueSocketCredential as issueSocketCredentialApi,
   joinRoom as joinRoomApi,
+  joinRoomAsGuest as joinRoomAsGuestApi,
   leaveRoom as leaveRoomApi,
   previewRoom,
   respondTask as respondTaskApi,
@@ -49,6 +53,15 @@ export interface Transport {
   summarize(code: string): Promise<RoomSummary>;
   fetchSummaryAudio(code: string, summaryId: string): Promise<Blob>;
   updateTask(code: string, task: Task): Promise<RoomState>;
+  createTask(
+    code: string,
+    input: {
+      sourceMessageId?: string;
+      action: string;
+      location?: string;
+      headcount?: number;
+    },
+  ): Promise<RoomState>;
   respond(
     code: string,
     taskId: string,
@@ -121,12 +134,27 @@ class RealTransport implements Transport {
       return () => {};
     }
 
+    let credential: { token: string; expiresAt: string } | null = null;
     const socket: RoomSocket = io(apiBaseUrl(), {
       autoConnect: true,
       reconnection: true,
       auth: (done) => {
-        const current = loadSession(normalized);
-        done({ token: current?.token ?? '' });
+        void (async () => {
+          if (
+            credential !== null &&
+            new Date(credential.expiresAt).getTime() > Date.now() + 30000
+          ) {
+            done({ token: credential.token });
+            return;
+          }
+          try {
+            credential = await issueSocketCredentialApi(normalized);
+            done({ token: credential.token });
+          } catch {
+            const current = loadSession(normalized);
+            done({ token: current?.token ?? '' });
+          }
+        })();
       },
     });
 
@@ -184,6 +212,37 @@ class RealTransport implements Transport {
   async join(code: string, member: Member): Promise<Member> {
     const normalized = normalizeCode(code);
     const existing = loadSession(normalized);
+
+    // Guest path: reuse the browser guest session when the cookie exists,
+    // otherwise create one. Falls back to the legacy join only when the
+    // server does not expose guest sessions yet (404).
+    try {
+      let hasGuest = false;
+      try {
+        await fetchGuestSessionMeApi();
+        hasGuest = true;
+      } catch {
+        hasGuest = false;
+      }
+      if (!hasGuest) {
+        await createGuestSessionApi(member.name, member.role);
+      }
+      const result = await joinRoomAsGuestApi(normalized, member.language);
+      const token =
+        result.token ??
+        (existing && existing.member.id === result.member.id ? existing.token : undefined);
+      if (!token) {
+        throw new ApiError(500, 'SESSION_ERROR', 'The server did not return a member session token.');
+      }
+      saveSession(normalized, { member: result.member, token });
+      return result.member;
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 404) {
+        throw error;
+      }
+      // Legacy fallback below.
+    }
+
     const existingToken = existing && existing.member.id === member.id ? existing.token : undefined;
     const result = await joinRoomApi(normalized, member, existingToken);
     const token =
@@ -311,29 +370,35 @@ class RealTransport implements Transport {
         'Your session for this channel is missing. Please join again.',
       );
     }
-    try {
-      const result = await updateTaskApi(normalized, session.token, task.id, {
-        action: task.action,
-        location: task.location,
-        headcount: task.headcount,
-        status: task.status,
-      });
-      return result.state;
-    } catch (err) {
-      // Local-only task (manual "+ Create request"): create it server-side as a draft.
-      if (err instanceof ApiError && err.status === 404) {
-        const created = await createTaskApi(normalized, session.token, {
-          ...(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(task.sourceMessageId)
-            ? { sourceMessageId: task.sourceMessageId }
-            : {}),
-          action: task.action || 'Volunteers needed',
-          location: task.location,
-          headcount: task.headcount,
-        });
-        return created.state;
-      }
-      throw err;
+    const result = await updateTaskApi(normalized, session.token, task.id, {
+      action: task.action,
+      location: task.location,
+      headcount: task.headcount,
+      status: task.status,
+    });
+    return result.state;
+  }
+
+  async createTask(
+    code: string,
+    input: {
+      sourceMessageId?: string;
+      action: string;
+      location?: string;
+      headcount?: number;
+    },
+  ): Promise<RoomState> {
+    const normalized = normalizeCode(code);
+    const session = loadSession(normalized);
+    if (!session) {
+      throw new ApiError(
+        401,
+        'UNAUTHENTICATED',
+        'Your session for this channel is missing. Please join again.',
+      );
     }
+    const created = await createTaskApi(normalized, session.token, input);
+    return created.state;
   }
 
   async respond(

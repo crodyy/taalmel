@@ -45,3 +45,41 @@ export function extractBearerToken(authorization: string | undefined): string | 
 export function normalizeRoomCode(code: string): string {
   return code.trim().toUpperCase();
 }
+
+export const GUEST_COOKIE_NAME = 'tm_guest';
+export const GUEST_COOKIE_MAX_AGE_SECONDS = 2592000;
+
+export function parseCookieHeader(header: string | undefined, name: string): string | null {
+  if (typeof header !== 'string') {
+    return null;
+  }
+  for (const part of header.split(';')) {
+    const [rawKey, ...rest] = part.split('=');
+    if (rawKey?.trim() === name) {
+      const value = rest.join('=').trim();
+      return value.length > 0 ? value : null;
+    }
+  }
+  return null;
+}
+
+export function buildGuestCookie(
+  token: string,
+  options: { secure: boolean; maxAgeSeconds?: number },
+): string {
+  const parts = [
+    `${GUEST_COOKIE_NAME}=${token}`,
+    'HttpOnly',
+    'SameSite=Lax',
+    'Path=/',
+    `Max-Age=${options.maxAgeSeconds ?? GUEST_COOKIE_MAX_AGE_SECONDS}`,
+  ];
+  if (options.secure) {
+    parts.push('Secure');
+  }
+  return parts.join('; ');
+}
+
+export function buildGuestCookieClear(options: { secure: boolean }): string {
+  return buildGuestCookie('', { ...options, maxAgeSeconds: 0 });
+}
