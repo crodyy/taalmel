@@ -411,6 +411,23 @@ label input:focus, label select:focus,
 
 .room__head { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; justify-content: space-between; }
 .room__head h1 { margin: 0; }
+.roommenu { position: relative; }
+.roommenu > summary { list-style: none; cursor: pointer; }
+.roommenu > summary::-webkit-details-marker { display: none; }
+.roommenu__panel {
+  position: absolute; right: 0; top: calc(100% + 8px); z-index: 20;
+  display: flex; flex-direction: column; min-width: 200px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg);
+  box-shadow: var(--shadow); padding: 6px;
+  animation: dialog-pop 0.15s var(--ease-enter);
+}
+.roommenu__panel button {
+  border: 0; background: transparent; text-align: left;
+  font: inherit; font-weight: 600; color: var(--ink); cursor: pointer;
+  padding: 12px; border-radius: var(--radius); min-height: 44px;
+}
+.roommenu__panel button:hover:not(:disabled) { background: rgba(43, 33, 26, 0.05); }
+.roommenu__panel button:disabled { opacity: 0.45; cursor: not-allowed; }
 .searchbox { flex: 1 1 180px; max-width: 280px; margin-top: 20px; }
 .searchbox input { border-radius: 999px; box-shadow: var(--shadow); }
 .catchup {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Language, Member, Message } from "@/lib/types";
 import { LANGUAGE_NAMES } from "@/lib/types";
 import { CharacterAvatar, PlayIcon, type AvatarVariant } from "@/components/Icons";
@@ -13,10 +13,12 @@ const LOCALES: Record<string, string> = {
 export function renditionStatusLabel(status: string): string {
   switch (status) {
     case "pending":
+      return "Sending…";
+    case "transcribing":
     case "translating":
       return "Translating…";
     case "synthesizing":
-      return "Synthesizing…";
+      return "Creating audio…";
     case "ready":
     case "sent":
       return "Ready";
@@ -29,6 +31,7 @@ export function renditionStatusLabel(status: string): string {
   }
 }
 
+/** Explicitly labeled local read-aloud; never a substitute for failed audio. */
 export function speak(text: string, language: string) {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
   window.speechSynthesis.cancel();
@@ -47,7 +50,7 @@ interface Props {
   resolveAudioUrl?: (message: Message, kind: "original" | Language) => Promise<string>;
   /** Autoplay (playback queue) is currently playing this message. */
   isPlaying?: boolean;
-  /** Label shown while `isPlaying` (defaults to "Playing…"). */
+  /** Label shown while `isPlaying` (e.g. "Playing in Hindi"). */
   playingLabel?: string;
   /** Manual playback started (autoplay queue should pause). */
   onManualPlayStart?: () => void;
@@ -55,55 +58,119 @@ interface Props {
   onManualPlayEnd?: () => void;
   /** Current user's own avatar variant (device-local, default "other"). */
   meAvatarVariant?: AvatarVariant;
+  /** Newly arrived live message: fade and rise 4px once. */
+  live?: boolean;
 }
 
-export default function MessageItem({ message, members, me, onCreateTask, resolveAudioUrl, isPlaying, playingLabel, onManualPlayStart, onManualPlayEnd, meAvatarVariant }: Props) {
-  const [playing, setPlaying] = useState<"mine" | "original" | null>(null);
+export default function MessageItem({ message, members, me, onCreateTask, resolveAudioUrl, isPlaying, playingLabel, onManualPlayStart, onManualPlayEnd, meAvatarVariant, live }: Props) {
+  const [manual, setManual] = useState<"mine" | "original" | "aloud" | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const urlRef = useRef<string | null>(null);
   const sender = members.find((m) => m.id === message.senderId);
   const own = message.senderId === me.id;
 
   const mine = message.renditions.find((r) => r.language === me.language);
-  const others = message.renditions.filter((r) => r.language !== me.language);
   const primaryText = mine?.text ?? message.sourceText;
   // True language of the primary text (source language when translation failed).
   const primaryLanguage = mine?.textLanguage ?? mine?.language ?? message.sourceLanguage;
-  const showOriginalLine = message.sourceText && message.sourceText !== primaryText;
+  const showSourceLine = !!message.sourceText && message.sourceText !== primaryText;
   const chipStatus = mine?.status ?? message.status;
-  const chipLabel =
-    chipStatus === "transcribing"
-      ? "Translating…"
-      : renditionStatusLabel(chipStatus);
+  const chipLabel = renditionStatusLabel(chipStatus);
   const chipClass =
     chipStatus === "ready" || chipStatus === "sent" || chipStatus === "text_ready"
       ? "chip--sent"
       : `chip--${chipStatus}`;
 
-  const play = async (which: "mine" | "original") => {
+  const canReplay = !!mine && mine.audioReady && (mine.status === "ready" || mine.status === undefined);
+  const canPlayOriginal = !!message.hasAudio;
+
+  const stopManual = () => {
+    audioRef.current?.pause();
+    audioRef.current = null;
+    if (urlRef.current) {
+      URL.revokeObjectURL(urlRef.current);
+      urlRef.current = null;
+    }
+    setManual(null);
+    onManualPlayEnd?.();
+  };
+
+  useEffect(() => () => {
+    audioRef.current?.pause();
+    if (urlRef.current) URL.revokeObjectURL(urlRef.current);
+  }, []);
+
+  const playUrl = async (which: "mine" | "original", url: string) => {
     onManualPlayStart?.();
-    setPlaying(which);
-    const speakFallback = () => {
-      if (which === "original") speak(message.sourceText, message.sourceLanguage);
-      else speak(primaryText, primaryLanguage);
+    setManual(which);
+    const audio = new Audio(url);
+    audioRef.current = audio;
+    urlRef.current = url;
+    audio.onended = () => {
+      if (audioRef.current !== audio) return;
+      audioRef.current = null;
+      urlRef.current = null;
+      setManual(null);
+      onManualPlayEnd?.();
+    };
+    audio.onerror = () => {
+      if (audioRef.current !== audio) return;
+      URL.revokeObjectURL(url);
+      audioRef.current = null;
+      urlRef.current = null;
+      setManual(null);
+      onManualPlayEnd?.();
     };
     try {
-      if (resolveAudioUrl && which === "original" && message.hasAudio) {
-        void new Audio(await resolveAudioUrl(message, "original")).play();
-      } else if (resolveAudioUrl && which === "mine" && mine?.audioReady) {
-        void new Audio(await resolveAudioUrl(message, mine.language)).play();
-      } else {
-        speakFallback();
+      await audio.play();
+    } catch {
+      // Rejected play (autoplay policy, teardown): clear state, no fake timer.
+      if (audioRef.current !== audio) return;
+      URL.revokeObjectURL(url);
+      audioRef.current = null;
+      urlRef.current = null;
+      setManual(null);
+      onManualPlayEnd?.();
+    }
+  };
+
+  const play = async (which: "mine" | "original" | "aloud") => {
+    if (manual !== null || isPlaying) {
+      if (manual !== null) stopManual();
+      return;
+    }
+    if (which === "aloud") {
+      onManualPlayStart?.();
+      setManual("aloud");
+      speak(primaryText, primaryLanguage);
+      // Speech synthesis has no reliable completion here; clear on next tap or unmount.
+      window.setTimeout(() => {
+        setManual((current) => {
+          if (current === "aloud") {
+            onManualPlayEnd?.();
+            return null;
+          }
+          return current;
+        });
+      }, 5000);
+      return;
+    }
+    if (!resolveAudioUrl) return;
+    try {
+      if (which === "original" && canPlayOriginal) {
+        await playUrl("original", await resolveAudioUrl(message, "original"));
+      } else if (which === "mine" && mine) {
+        await playUrl("mine", await resolveAudioUrl(message, mine.language));
       }
     } catch {
-      speakFallback();
-    }
-    window.setTimeout(() => {
-      setPlaying(null);
+      // Failed fetch: clear state; the failure notice stays on the message.
+      setManual(null);
       onManualPlayEnd?.();
-    }, 1800);
+    }
   };
 
   return (
-    <div className="message-row">
+    <div className={`message-row${live ? ' message-row--live' : ''}`}>
       <CharacterAvatar
         kind={sender?.language ?? message.sourceLanguage}
         variant={message.senderId === me.id ? (meAvatarVariant ?? "other") : "other"}
@@ -125,18 +192,22 @@ export default function MessageItem({ message, members, me, onCreateTask, resolv
           <p className="message__text">Listening and translating…</p>
         ) : (
           <>
-            <p className="message__text">{primaryText}</p>
+            <p className="message__text" lang={primaryLanguage}>{primaryText}</p>
             {mine && (
               <p className="message__original muted">
                 {LANGUAGE_NAMES[primaryLanguage]}
                 {mine.status === "text_ready" ? " · original text" : ""}
               </p>
             )}
-            {showOriginalLine && <p className="message__original muted">{message.sourceText}</p>}
+            {showSourceLine && (
+              <p className="message__original muted" lang={message.sourceLanguage}>
+                {message.sourceText}
+              </p>
+            )}
           </>
         )}
 
-        {message.renditionStatuses && message.renditionStatuses.length > 0 && (
+        {own && message.renditionStatuses && message.renditionStatuses.length > 0 && (
           <p className="message__original muted">
             {message.renditionStatuses
               .map((s) => `${LANGUAGE_NAMES[s.language] ?? s.language}: ${renditionStatusLabel(s.status)}`)
@@ -145,19 +216,33 @@ export default function MessageItem({ message, members, me, onCreateTask, resolv
         )}
 
         <div className="row" aria-live="polite">
-          <button
-            type="button"
-            className="linkbtn icontext"
-            onClick={() => void play("mine")}
-            disabled={playing !== null || isPlaying}
-            aria-pressed={playing === "mine" || !!isPlaying}
-            style={{ minHeight: 44, ...(isPlaying ? { color: "var(--accent)", fontWeight: 700 } : {}) }}
-          >
-            <PlayIcon width={13} height={13} /> {playing === "mine" ? "Playing…" : isPlaying ? (playingLabel ?? "Playing…") : "Play"}
-          </button>
-          {message.sourceText && (
-            <button type="button" className="linkbtn icontext" onClick={() => void play("original")} disabled={playing !== null || isPlaying} style={{ minHeight: 44 }} aria-label="Play original">
-              <PlayIcon width={13} height={13} /> {playing === "original" ? "Playing…" : "Play original"}
+          {canReplay ? (
+            <button
+              type="button"
+              className="linkbtn icontext"
+              onClick={() => void play("mine")}
+              disabled={isPlaying}
+              aria-pressed={manual === "mine" || !!isPlaying}
+              style={{ minHeight: 44, ...(isPlaying ? { color: "var(--accent)", fontWeight: 700 } : {}) }}
+            >
+              <PlayIcon width={13} height={13} /> {manual === "mine" ? "Playing… tap to stop" : isPlaying ? (playingLabel ?? "Playing…") : "Replay"}
+            </button>
+          ) : (
+            (message.status === "ready" || message.status === "sent") && (
+              <button
+                type="button"
+                className="linkbtn icontext"
+                onClick={() => void play("aloud")}
+                disabled={isPlaying}
+                style={{ minHeight: 44 }}
+              >
+                <PlayIcon width={13} height={13} /> {manual === "aloud" ? "Reading aloud… tap to stop" : "Read aloud"}
+              </button>
+            )
+          )}
+          {canPlayOriginal && (
+            <button type="button" className="linkbtn icontext" onClick={() => void play("original")} disabled={isPlaying} style={{ minHeight: 44 }} aria-label="Play original">
+              <PlayIcon width={13} height={13} /> {manual === "original" ? "Playing… tap to stop" : "Play original"}
             </button>
           )}
           {own && !message.taskId && (message.status === "sent" || message.status === "ready") && onCreateTask && (
@@ -166,29 +251,6 @@ export default function MessageItem({ message, members, me, onCreateTask, resolv
             </button>
           )}
         </div>
-
-        {others.length > 0 && (
-          <details className="message__others">
-            <summary>Other languages ({others.length})</summary>
-            {others.map((r) => {
-              const textLang = r.textLanguage ?? r.language;
-              return (
-              <p key={r.language} className="muted">
-                <strong>{LANGUAGE_NAMES[textLang]}:</strong> {r.text}{" "}
-                {r.status && <span>({renditionStatusLabel(r.status)})</span>}{" "}
-                <button
-                  type="button"
-                  className="linkbtn"
-                  aria-label={`Play ${LANGUAGE_NAMES[textLang]}`}
-                  onClick={() => speak(r.text, textLang)}
-                >
-                  <PlayIcon width={13} height={13} />
-                </button>
-              </p>
-              );
-            })}
-          </details>
-        )}
       </article>
     </div>
   );

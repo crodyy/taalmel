@@ -3,7 +3,7 @@
 import { Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import type { Language, Member, Message, RoomState, Task } from '@/lib/types';
-import { LANGUAGES, LANGUAGE_NAMES } from '@/lib/types';
+import { LANGUAGE_NAMES } from '@/lib/types';
 import {
   canRequestSummary,
   initialSummaryUiState,
@@ -125,6 +125,14 @@ function RoomInner() {
   const meRef = useRef<{ id: string; language: Language } | null>(null);
   const queueRef = useRef<PlaybackQueue | null>(null);
   const announcedKeysRef = useRef<Set<string>>(new Set());
+  const seenMessageIdsRef = useRef<Set<string>>(new Set());
+  const [liveIds, setLiveIds] = useState<Set<string>>(new Set());
+  const [showNew, setShowNew] = useState(false);
+  const [inviteLink, setInviteLink] = useState<string | null>(null);
+  const [inviteCopied, setInviteCopied] = useState(false);
+  const autoAudioRef = useRef<HTMLAudioElement | null>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const firstFeedRun = useRef(true);
   const snapshotPhaseRef = useRef(true);
   const reconnectSnapshotRef = useRef(false);
   const playedKeysRef = useRef<Set<string>>(new Set());
@@ -153,6 +161,21 @@ function RoomInner() {
       if (meNow === null || queue === null || !code) return;
       const isSnapshot = snapshotPhaseRef.current || reconnectSnapshotRef.current;
       reconnectSnapshotRef.current = false;
+      // Entrance runs once per newly arrived live message; history, reconnect
+      // snapshots and translation updates never animate.
+      if (isSnapshot) {
+        for (const message of next.messages) seenMessageIdsRef.current.add(message.id);
+        setLiveIds(new Set());
+      } else {
+        const fresh = new Set<string>();
+        for (const message of next.messages) {
+          if (!seenMessageIdsRef.current.has(message.id)) {
+            seenMessageIdsRef.current.add(message.id);
+            fresh.add(message.id);
+          }
+        }
+        if (fresh.size > 0) setLiveIds(fresh);
+      }
       for (const message of next.messages) {
         if (message.senderId === meNow.id) continue;
         const rendition = message.renditions.find(
@@ -196,6 +219,8 @@ function RoomInner() {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      autoAudioRef.current?.pause();
+      autoAudioRef.current = null;
       if (audioUrlRef.current) {
         URL.revokeObjectURL(audioUrlRef.current);
         audioUrlRef.current = null;
@@ -246,11 +271,18 @@ function RoomInner() {
         setPlayingKey(item.key);
         try {
           const url = await transport.fetchAudioUrl(code, item.messageId, item.language);
+          autoAudioRef.current?.pause();
           await new Promise<void>((resolve) => {
             const audio = new Audio(url);
-            audio.onended = () => resolve();
-            audio.onerror = () => resolve();
-            void audio.play().catch(() => resolve());
+            autoAudioRef.current = audio;
+            const done = () => {
+              if (autoAudioRef.current === audio) autoAudioRef.current = null;
+              URL.revokeObjectURL(url);
+              resolve();
+            };
+            audio.onended = done;
+            audio.onerror = done;
+            void audio.play().catch(done);
           });
           persistPlayed(item.key);
         } finally {
@@ -318,6 +350,8 @@ function RoomInner() {
                 // Stop media, drop stale state, and offer — never force — the move.
                 queueRef.current?.clear();
                 queueRef.current?.pause();
+                autoAudioRef.current?.pause();
+                autoAudioRef.current = null;
                 clearSession(code);
                 setRoom(null);
                 setMe(null);
@@ -373,7 +407,22 @@ function RoomInner() {
   }, [room, query]);
 
   useEffect(() => {
-    feedRef.current?.scrollTo({ top: feedRef.current.scrollHeight, behavior: 'smooth' });
+    if (firstFeedRun.current) {
+      firstFeedRun.current = false;
+      return;
+    }
+    // Follow incoming messages only near the bottom; otherwise offer New messages.
+    const nearBottom =
+      window.innerHeight + window.scrollY >= document.body.scrollHeight - 240;
+    if (nearBottom) {
+      window.scrollTo({
+        top: document.body.scrollHeight,
+        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+      });
+      setShowNew(false);
+    } else {
+      setShowNew(true);
+    }
   }, [visibleMessages.length]);
 
   const activeTask = useMemo<Task | undefined>(() => {
@@ -445,23 +494,6 @@ function RoomInner() {
     dispatchSummary({ type: 'reset' });
   };
 
-  const changeLanguage = async (language: Language) => {
-    const previous = me;
-    const updated = { ...me, language };
-    setMe(updated);
-    setError('');
-    try {
-      const saved = await transport.updateMember(code, updated);
-      setMe(saved);
-      // A new listening language has a different summary cache key, so the
-      // summary and its audio are discarded after the profile update lands.
-      clearSummary();
-    } catch (err) {
-      setMe(previous);
-      setError(apiErrorMessage(err));
-    }
-  };
-
   const leave = async () => {
     setLeaving(true);
     setError('');
@@ -472,6 +504,33 @@ function RoomInner() {
       setError(apiErrorMessage(err));
       setLeaving(false);
     }
+  };
+
+  const copyInvite = async () => {
+    const link = `${window.location.origin}/join?room=${code}`;
+    setInviteLink(link);
+    try {
+      await navigator.clipboard.writeText(link);
+      setInviteCopied(true);
+    } catch {
+      // Copying failed: the selectable link below stays visible.
+      setInviteCopied(false);
+    }
+  };
+
+  const scrollToId = (id: string) => {
+    document.getElementById(id)?.scrollIntoView({
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+      block: 'start',
+    });
+  };
+
+  const scrollFeedBottom = () => {
+    window.scrollTo({
+      top: document.body.scrollHeight,
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+    });
+    setShowNew(false);
   };
 
   const createTaskFrom = (message: Message) => {
@@ -575,16 +634,26 @@ function RoomInner() {
     } catch {
       // ignore storage failures
     }
+    if (next) {
+      // Mute silences current automatic playback and stops advancement.
+      autoAudioRef.current?.pause();
+      autoAudioRef.current = null;
+      queueRef.current?.pause();
+    }
     queueRef.current?.setMuted(next);
+    if (!next) queueRef.current?.resume();
   };
 
   const changeRecapPref = (pref: 'en' | 'self') => {
+    if (pref === recapPref) return;
     setRecapPref(pref);
     try {
       window.localStorage.setItem('taalmel:recapLanguage', pref);
     } catch {
       // ignore storage failures
     }
+    // A new recap language has a different summary cache key.
+    clearSummary();
   };
 
   const taskCard = activeTask ? (
@@ -676,26 +745,7 @@ function RoomInner() {
             </span>
           </div>
           <div className="row" style={{ marginTop: 0 }}>
-            <label style={{ margin: 0, fontWeight: 400 }}>
-              <span className="muted">I listen in</span>{' '}
-              <select
-                value={me.language}
-                onChange={(e) => void changeLanguage(e.target.value as Language)}
-                style={{
-                  width: 'auto',
-                  display: 'inline-block',
-                  marginTop: 0,
-                  padding: '7px 10px',
-                }}
-                aria-label="Listening language"
-              >
-                {LANGUAGES.map((l) => (
-                  <option key={l.value} value={l.value}>
-                    {l.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <span className="muted">Listening in {LANGUAGE_NAMES[me.language]}</span>
             {!audioEnabled && (
               <button
                 type="button"
@@ -713,15 +763,76 @@ function RoomInner() {
             >
               {muted ? 'Unmute' : 'Mute'}
             </button>
-            <button
-              type="button"
-              className="btn btn--ghost btn--small"
-              disabled={leaving}
-              onClick={() => void leave()}
-            >
-              {leaving ? 'Leaving…' : 'Leave'}
-            </button>
+            <details className="roommenu">
+              <summary className="btn btn--ghost btn--small" aria-label="Room menu">
+                •••
+              </summary>
+              <div className="roommenu__panel" role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={(e) => {
+                    e.currentTarget.closest('details')?.removeAttribute('open');
+                    void copyInvite();
+                  }}
+                >
+                  Copy invite
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={(e) => {
+                    e.currentTarget.closest('details')?.removeAttribute('open');
+                    searchRef.current?.focus();
+                  }}
+                >
+                  Search messages
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={(e) => {
+                    e.currentTarget.closest('details')?.removeAttribute('open');
+                    scrollToId('room-people');
+                  }}
+                >
+                  People
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={(e) => {
+                    e.currentTarget.closest('details')?.removeAttribute('open');
+                    scrollToId('room-requests');
+                  }}
+                >
+                  Requests
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={leaving}
+                  onClick={(e) => {
+                    e.currentTarget.closest('details')?.removeAttribute('open');
+                    void leave();
+                  }}
+                >
+                  {leaving ? 'Leaving…' : 'Leave room'}
+                </button>
+              </div>
+            </details>
           </div>
+          {inviteLink && (
+            <p className="muted" role="status" style={{ flexBasis: '100%', marginTop: 8 }}>
+              {inviteCopied ? (
+                'Invite link copied.'
+              ) : (
+                <>
+                  Copying failed — share this link: <a href={inviteLink}>{inviteLink}</a>
+                </>
+              )}
+            </p>
+          )}
         </div>
 
         {(connectionNote || error) && (
@@ -769,11 +880,17 @@ function RoomInner() {
 
         <div className="searchbox" style={{ marginTop: 14 }}>
           <input
+            ref={searchRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search messages"
             aria-label="Search messages"
           />
+          {query && (
+            <button type="button" className="linkbtn" onClick={() => setQuery('')}>
+              Clear search
+            </button>
+          )}
         </div>
 
         {me.language !== 'en' && (
@@ -859,6 +976,9 @@ function RoomInner() {
                   className="summary-card__audio"
                   controls
                   src={summaryState.audioUrl}
+                  onPlay={() => queueRef.current?.pause()}
+                  onPause={() => queueRef.current?.resume()}
+                  onEnded={() => queueRef.current?.resume()}
                 />
               )}
               {summaryState.audioError && (
@@ -879,10 +999,10 @@ function RoomInner() {
           );
         })()}
 
-        <div className="members-mobile">{membersCard}</div>
+        <div className="members-mobile" id="room-people">{membersCard}</div>
 
         {/* task + members stack here on phones; on wide screens they also appear in the right rail via CSS order of .room-shell children */}
-        <div className="room-main__task">{taskCard}</div>
+        <div className="room-main__task" id="room-requests">{taskCard}</div>
 
         <div className="feed" ref={feedRef}>
           {visibleMessages.length === 0 ? (
@@ -890,8 +1010,16 @@ function RoomInner() {
               <p>
                 <MicIcon width={30} height={30} />
               </p>
-              <p>{query ? 'No messages match your search.' : 'No messages yet.'}</p>
-              <p>Hold the talk button and say: “Main gate pe do volunteers chahiye”.</p>
+              {query ? (
+                <>
+                  <p>No messages match your search.</p>
+                  <button type="button" className="btn" onClick={() => setQuery('')}>
+                    Clear search
+                  </button>
+                </>
+              ) : (
+                <p>Hold to talk or type a message.</p>
+              )}
             </div>
           ) : (
             visibleMessages.map((m) => (
@@ -900,9 +1028,11 @@ function RoomInner() {
                 message={m}
                 members={room.members}
                 me={me}
+                live={liveIds.has(m.id)}
                 onCreateTask={createTaskFrom}
                 resolveAudioUrl={(msg, kind) => transport.fetchAudioUrl(code, msg.id, kind)}
                 isPlaying={playingKey === playbackKey(code, m.id, me.language)}
+                playingLabel={`Playing in ${LANGUAGE_NAMES[me.language]}`}
                 meAvatarVariant={meAvatarVariant}
                 onManualPlayStart={() => queueRef.current?.pause()}
                 onManualPlayEnd={() => queueRef.current?.resume()}
@@ -910,6 +1040,13 @@ function RoomInner() {
             ))
           )}
         </div>
+        {showNew && visibleMessages.length > 0 && (
+          <div className="row" style={{ justifyContent: 'center' }}>
+            <button type="button" className="btn btn--small" onClick={scrollFeedBottom}>
+              New messages
+            </button>
+          </div>
+        )}
 
         <TalkBar
           roomCode={code}

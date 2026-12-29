@@ -26,8 +26,10 @@ vi.mock('@/lib/transport', () => ({
   },
 }));
 
+import type * as Api from '@/lib/api';
+
 vi.mock('@/lib/api', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/lib/api')>();
+  const actual = (await importOriginal()) as typeof Api;
   return {
     ...actual,
     fetchGuestSessionMe: mocks.fetchGuestSessionMe,
