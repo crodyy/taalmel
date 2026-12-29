@@ -85,12 +85,12 @@ describe('published task localization', () => {
       const hi = await setupGuest(app, code, 'Hindi listener', 'hi');
 
       // Hindi socket joined before publish: receives cache-localized broadcast.
-      const hiSocket = createClient(baseUrl, {
+      const hiSocket: Socket = createClient(baseUrl, {
         transports: ['websocket'],
         reconnection: false,
         forceNew: true,
         auth: { token: hi.token },
-      }) as unknown as Socket;
+      });
       sockets.push(hiSocket);
       await new Promise<void>((resolve, reject) => {
         hiSocket.once('connect', () => resolve());
