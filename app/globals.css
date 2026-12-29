@@ -691,7 +691,7 @@ label select:focus,
 }
 .badge__canopy {
   background: var(--canopy);
-  padding: 12px;
+  padding: 12px 12px 46px;
   color: #1c1510;
   font-weight: 700;
 }

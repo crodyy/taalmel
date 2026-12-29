@@ -324,6 +324,9 @@ export default function LobbyPage() {
           )}
         </section>
       )}
+      <p className="meta" style={{ textAlign: 'center', marginTop: 24 }}>
+        Private by invite · No login · Works on any phone.
+      </p>
     </div>
   );
 }

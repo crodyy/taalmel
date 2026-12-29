@@ -32,10 +32,12 @@
 ## Task 1: Entry navigation regression + tests
 
 **Files:**
+
 - Create: `app/room/room-resolve.test.tsx`
 - Modify: `app/join/page.tsx`, `app/page.tsx`, `components/AppNav.tsx`, `app/room/page.tsx`, `lib/api.ts`
 
 **Interfaces:**
+
 - Consumes: `fetchGuestSessionMe()` → `{ guest, activeRoomCode, activeMembership? }`; `transport.previewRoom/join/load`.
 - Produces: `resolveRoomCode(code, session, guest)` used by Room + AppNav; bare `/room` redirects to `/room?room=CODE` or empty state.
 
@@ -48,10 +50,12 @@
 ## Task 2: Shell + entry onboarding (canopy, picker, confirm)
 
 **Files:**
+
 - Modify: `app/layout.tsx`, `app/globals.css`, `app/page.tsx`, `app/join/page.tsx`, shared `components/LanguagePicker.tsx` (create), `components/AvatarRing.tsx` (create)
 - Test: `app/join/entry.test.tsx`
 
 **Interfaces:**
+
 - Consumes: `LANGUAGES` source order; `previewRoom`; health check.
 - Produces: `LanguagePicker` (scrollable native-dialog sheet, check state, greeting lock); `AvatarRing` (stationary 11 portraits, center greeting crossfade).
 
@@ -64,10 +68,12 @@
 ## Task 3: Profile badge + voice/recap/sound settings
 
 **Files:**
+
 - Modify: `app/account/page.tsx`, `components/Icons.tsx` (reuse CharacterAvatar), `app/globals.css`
 - Test: extend `app/account/page.test.tsx`
 
 **Interfaces:**
+
 - Consumes: `transport.updateMember/load`, `previewVoiceAudio`, profile helpers; server role/member for badge.
 - Produces: badge overview (portrait/name/language + role/room when joined); per-control save status strings.
 
@@ -80,10 +86,12 @@
 ## Task 4: Room states integration
 
 **Files:**
+
 - Modify: `app/room/page.tsx`, `components/MessageItem.tsx`, `components/TaskCard.tsx`, `components/TalkBar.tsx`, `lib/playback.ts`, `lib/summary.ts`
 - Test: extend `components/TalkBar.test.tsx`, `lib/playback.test.ts`
 
 **Interfaces:**
+
 - Consumes: floor events, rendition statuses, summary API, task transport.
 - Produces: header (name/code/locked language/audio/mute/menu), people strip (floor ring + playing label), pinned open request, feed with status labels, catch-up card, talk control state machine.
 
@@ -96,10 +104,12 @@
 ## Task 5: Motion + responsive + accessibility pass
 
 **Files:**
+
 - Modify: `app/globals.css`, small class/attr hooks in touched components only
 - Test: manual + `pnpm build` + viewport screenshots at 390/768/1024/1440
 
 **Interfaces:**
+
 - Consumes: all screens from Tasks 2–4.
 - Produces: timing tokens (240/220/200/160/140/120/80ms, cubic-bezier(.2,.8,.2,1)), reduced-motion instant final state.
 
