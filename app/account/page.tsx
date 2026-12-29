@@ -25,8 +25,11 @@ import LanguagePicker, { LanguageStep, pickerLabel } from '@/components/Language
 import { GREETINGS, nativeName, shortGreeting } from '@/lib/greetings';
 import {
   copyCrewCardImage,
+  createCrewCardPngCache,
+  downloadPng,
   exportCrewCardPng,
   shareCrewCardImage,
+  type CrewCardPngCache,
   type ShareCardOutcome,
 } from '@/lib/shareCard';
 
@@ -61,8 +64,8 @@ export default function AccountPage() {
   const previewUrl = useRef<string | null>(null);
   const micCleanup = useRef<(() => void) | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
-  const cardPngPromise = useRef<Promise<Blob> | null>(null);
-  const cardPngKey = useRef('');
+  const cardPngCache = useRef<CrewCardPngCache | null>(null);
+  if (!cardPngCache.current) cardPngCache.current = createCrewCardPngCache();
   const shareInFlight = useRef(false);
 
   useEffect(() => {
@@ -276,60 +279,74 @@ export default function AccountPage() {
     }
   };
 
-  // Rasterise the badge once (cached per card content) so the tap handler can
-  // call navigator.share immediately, inside the user gesture on mobile.
-  const getCardPng = (): Promise<Blob> => {
+  // Pre-generate the badge PNG Blob whenever the card content changes, so the
+  // tap handler can call navigator.share synchronously (mobile browsers only
+  // honour share/clipboard writes inside transient user activation).
+  const cardCacheKey = [name, language, avatarVariant, roomRole ?? '', roomName ?? ''].join('|');
+
+  const ensureCardPng = (): Promise<Blob> => {
     const node = cardRef.current;
-    if (!node) return Promise.reject(new Error('crew card not rendered'));
-    const key = [name, language, avatarVariant, roomRole ?? '', roomName ?? ''].join('|');
-    if (!cardPngPromise.current || cardPngKey.current !== key) {
-      cardPngKey.current = key;
-      const pending = exportCrewCardPng(node);
-      cardPngPromise.current = pending;
-      pending.catch(() => {
-        if (cardPngPromise.current === pending) cardPngPromise.current = null;
-      });
-    }
-    return cardPngPromise.current;
+    const cache = cardPngCache.current;
+    if (!node || !cache) return Promise.reject(new Error('crew card not rendered'));
+    return cache.get(cardCacheKey, () => exportCrewCardPng(node));
   };
 
   useEffect(() => {
     if (view !== 'overview') return;
     // Pre-export in the background; failures just clear the cache so a tap retries.
-    void getCardPng().catch(() => {});
-  }, [view, name, language, avatarVariant, roomName, roomRole]);
+    void ensureCardPng().catch(() => {});
+  }, [view, cardCacheKey]);
 
-  const runShare = async (kind: 'share' | 'copy') => {
+  const FAILED_SHARE_MESSAGE = "Couldn't share your card. Please try again.";
+
+  // Synchronous click handler: reads the cached Blob and invokes
+  // navigator.share/copy in this same task — no await before it.
+  const handleShareAction = (kind: 'share' | 'copy') => {
     if (shareInFlight.current) return;
+    const blob = cardPngCache.current?.peek(cardCacheKey) ?? null;
+    if (!blob) {
+      void ensureCardPng().catch(() => {});
+      setShareStatus('Preparing your card — tap again in a moment.');
+      return;
+    }
     shareInFlight.current = true;
     setShareBusy(true);
     setShareStatus('');
-    try {
-      const meta = {
-        title: 'My Taalmel crew card',
-        text: `Taalmel · ${name.trim() || 'Guest'} · listens in ${langLabel}`,
-      };
-      const outcome: ShareCardOutcome =
-        kind === 'share'
-          ? await shareCrewCardImage(getCardPng, meta)
-          : await copyCrewCardImage(getCardPng, meta);
-      setShareStatus(
-        outcome === 'cancelled'
-          ? ''
-          : outcome === 'shared'
-            ? 'Shared'
-            : outcome === 'copied'
-              ? 'Card image copied.'
-              : outcome === 'downloaded'
-                ? 'Card image downloaded.'
-                : "Couldn't share your card. Please try again.",
-      );
-    } catch {
-      setShareStatus("Couldn't share your card. Please try again.");
-    } finally {
-      shareInFlight.current = false;
-      setShareBusy(false);
-    }
+    const meta = {
+      title: 'My Taalmel crew card',
+      text: `Taalmel · ${name.trim() || 'Guest'} · listens in ${langLabel}`,
+    };
+    const outcomePromise: Promise<ShareCardOutcome> =
+      kind === 'share' ? shareCrewCardImage(blob, meta) : copyCrewCardImage(blob, meta);
+    void outcomePromise
+      .then((outcome) => {
+        if (outcome === 'unavailable') {
+          // Native file sharing is not supported here: explicit download fallback.
+          try {
+            downloadPng(blob);
+            setShareStatus('Card image downloaded.');
+          } catch {
+            setShareStatus(FAILED_SHARE_MESSAGE);
+          }
+        } else if (outcome === 'shared') {
+          setShareStatus('Shared');
+        } else if (outcome === 'cancelled') {
+          setShareStatus('');
+        } else if (outcome === 'copied') {
+          setShareStatus('Card image copied.');
+        } else if (outcome === 'downloaded') {
+          setShareStatus('Card image downloaded.');
+        } else if (outcome === 'not-allowed') {
+          setShareStatus('Your browser blocked the share sheet. Tap Share card again.');
+        } else {
+          setShareStatus(FAILED_SHARE_MESSAGE);
+        }
+      })
+      .catch(() => setShareStatus(FAILED_SHARE_MESSAGE))
+      .finally(() => {
+        shareInFlight.current = false;
+        setShareBusy(false);
+      });
   };
 
   const go = (next: View, isBack = false) => {
@@ -451,7 +468,7 @@ export default function AccountPage() {
               type="button"
               className="btn btn--primary"
               disabled={shareBusy}
-              onClick={() => void runShare('share')}
+              onClick={() => handleShareAction('share')}
             >
               {shareBusy ? 'Preparing card…' : shareStatus === 'Shared' ? 'Shared' : 'Share card'}
             </button>
@@ -459,7 +476,7 @@ export default function AccountPage() {
               type="button"
               className="linkbtn"
               disabled={shareBusy}
-              onClick={() => void runShare('copy')}
+              onClick={() => handleShareAction('copy')}
             >
               Copy card image
             </button>
