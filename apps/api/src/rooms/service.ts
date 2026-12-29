@@ -467,7 +467,7 @@ export class RoomService {
           room,
           member: toMember(reactivated),
           token: null,
-          state: await this.buildState(room),
+          state: await this.buildState(room, input.id),
           joined: true,
         };
       }
@@ -476,7 +476,7 @@ export class RoomService {
         room,
         member: toMember(existing),
         token: null,
-        state: await this.buildState(room),
+        state: await this.buildState(room, input.id),
         joined: false,
       };
     }
@@ -500,7 +500,7 @@ export class RoomService {
         room,
         member: toMember(created),
         token: rawToken,
-        state: await this.buildState(room),
+        state: await this.buildState(room, input.id),
         joined: true,
       };
     } catch (error) {
@@ -1515,11 +1515,20 @@ export class RoomService {
       viewer = await this.store.findMember(room.id, viewerMemberId);
       afterSeq = viewer?.historyAfterSeq ?? 0;
     }
-    const [members, rawMessages, tasks] = await Promise.all([
+    const [members, rawMessages, allTasks] = await Promise.all([
       this.store.listActiveMembers(room.id),
       this.store.listMessages(room.id, afterSeq),
       this.store.listTasks(room.id, viewerMemberId),
     ]);
+    // Viewer-scoped builds hide other members' drafts. A null viewer is an
+    // internal broadcast payload only (getStateForRoom / broadcastState):
+    // it intentionally includes drafts so per-socket filtering in
+    // filterStateForSocket can deliver each draft to its creator alone.
+    // It must never be returned directly over HTTP.
+    const tasks =
+      viewerMemberId === null
+        ? allTasks
+        : allTasks.filter((t) => t.status !== 'draft' || t.createdBy === viewerMemberId);
 
     const messages =
       viewer === null

@@ -661,14 +661,10 @@ export class MemoryRoomStore implements RoomStore {
   }
 
   async listTasks(roomId: string, viewerMemberId: string | null): Promise<TaskView[]> {
+    void viewerMemberId;
     await Promise.resolve();
     return [...this.tasks.values()]
-      .filter(
-        (t) =>
-          t.roomId === roomId &&
-          t.status !== 'cancelled' &&
-          (t.status !== 'draft' || t.createdBy === viewerMemberId),
-      )
+      .filter((t) => t.roomId === roomId && t.status !== 'cancelled')
       .map((t) => ({
         id: t.id,
         sourceMessageId: t.sourceMessageId ?? '',

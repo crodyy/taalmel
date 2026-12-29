@@ -290,11 +290,18 @@ export function createRealtime(
   });
 
   const filterStateForSocket = (state: RoomState, session: SocketSession | undefined): RoomState => {
+    // Task drafts are private to their creator. Broadcast payloads may carry
+    // drafts (null-viewer buildState) solely so this filter can deliver each
+    // draft to its owner; a socket without a session never receives drafts.
+    const tasks = state.tasks.filter(
+      (t) => t.status !== 'draft' || (session !== undefined && t.createdBy === session.memberId),
+    );
     if (session === undefined) {
-      return state;
+      return { ...state, tasks };
     }
     return {
       ...state,
+      tasks,
       messages: state.messages
         .filter((m) => (m.roomSeq ?? 0) > session.historyAfterSeq)
         .map((m) => {

@@ -1055,15 +1055,16 @@ export class PostgresRoomStore implements RoomStore {
   }
 
   async listTasks(roomId: string, viewerMemberId: string | null): Promise<TaskView[]> {
+    void viewerMemberId;
+    // Store layer returns every non-cancelled task; draft visibility is the
+    // caller's (buildState / socket filter) responsibility.
     const result = await this.pool.query<TaskRow>(
       `select ${TASK_COLUMNS} from tasks
        where room_id = $1 and status <> 'cancelled'
        order by created_at asc, id asc`,
       [roomId],
     );
-    const visible = result.rows.filter(
-      (row) => row.status !== 'draft' || row.created_by === viewerMemberId,
-    );
+    const visible = result.rows;
     if (visible.length === 0) {
       return [];
     }
