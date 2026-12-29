@@ -116,10 +116,9 @@ export const roomRoutes: FastifyPluginCallback<RoomRoutesOptions> = (app, option
       guestTokenFrom(request),
       extractBearerToken(request.headers.authorization),
     );
-    // Notify sockets while the room channel still exists, then delete
-    // (cascade), then disconnect so clients cannot keep interacting.
-    await publisher.publishRoomDeleted(room.code);
     await roomService.deleteAuthorizedRoom(room);
+    // Notify participants only after the database confirms deletion.
+    await publisher.publishRoomDeleted(room.code);
     await publisher.disconnectRoomSockets(room.code);
     return { deleted: true, code: room.code };
   });

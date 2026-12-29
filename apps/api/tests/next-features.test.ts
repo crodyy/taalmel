@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { io as createClient, type Socket } from 'socket.io-client';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Member, RoomState } from '../src/rooms/types.js';
 import { createTestContext } from './helpers/test-app.js';
 
@@ -171,7 +171,7 @@ async function joinSocket(socket: ClientSocket, code: string): Promise<RoomState
 
 describe('room deletion with connected guests', () => {
   it('owner deletes: guests get room:deleted, sockets disconnect, room 404s, session + unrelated room survive', async () => {
-    const { app } = createTestContext();
+    const { app, store } = createTestContext();
     const sockets: ClientSocket[] = [];
     try {
       const baseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
@@ -220,6 +220,18 @@ describe('room deletion with connected guests', () => {
           resolve();
         }),
       );
+
+      vi.spyOn(store, 'deleteRoom').mockRejectedValueOnce(new Error('Database unavailable'));
+      const failed = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/rooms/${room.code}`,
+        headers: { cookie: owner.cookie },
+      });
+      expect(failed.statusCode).toBe(500);
+      expect((await joinSocket(s1, room.code)).code).toBe(room.code);
+      expect((await joinSocket(s2, room.code)).code).toBe(room.code);
+      expect(events1).toEqual([]);
+      expect(events2).toEqual([]);
 
       const del = await app.inject({
         method: 'DELETE',
