@@ -23,6 +23,12 @@ import { speak } from '@/components/MessageItem';
 import { CharacterAvatar, MicIcon, VolumeIcon } from '@/components/Icons';
 import LanguagePicker, { LanguageStep, pickerLabel } from '@/components/LanguagePicker';
 import { GREETINGS, nativeName, shortGreeting } from '@/lib/greetings';
+import {
+  copyCrewCardImage,
+  exportCrewCardPng,
+  shareCrewCardImage,
+  type ShareCardOutcome,
+} from '@/lib/shareCard';
 
 type View = 'language' | 'name' | 'portrait' | 'overview' | 'edit' | 'voice' | 'sound';
 
@@ -47,12 +53,17 @@ export default function AccountPage() {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [saveStatus, setSaveStatus] = useState('');
   const [shareStatus, setShareStatus] = useState('');
+  const [shareBusy, setShareBusy] = useState(false);
   const [badgeSettled, setBadgeSettled] = useState(false);
   const [back, setBack] = useState(false);
   const previewReq = useRef(0);
   const previewAudio = useRef<HTMLAudioElement | null>(null);
   const previewUrl = useRef<string | null>(null);
   const micCleanup = useRef<(() => void) | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const cardPngPromise = useRef<Promise<Blob> | null>(null);
+  const cardPngKey = useRef('');
+  const shareInFlight = useRef(false);
 
   useEffect(() => {
     const p = loadProfile();
@@ -265,24 +276,59 @@ export default function AccountPage() {
     }
   };
 
-  const shareCard = async () => {
+  // Rasterise the badge once (cached per card content) so the tap handler can
+  // call navigator.share immediately, inside the user gesture on mobile.
+  const getCardPng = (): Promise<Blob> => {
+    const node = cardRef.current;
+    if (!node) return Promise.reject(new Error('crew card not rendered'));
+    const key = [name, language, avatarVariant, roomRole ?? '', roomName ?? ''].join('|');
+    if (!cardPngPromise.current || cardPngKey.current !== key) {
+      cardPngKey.current = key;
+      const pending = exportCrewCardPng(node);
+      cardPngPromise.current = pending;
+      pending.catch(() => {
+        if (cardPngPromise.current === pending) cardPngPromise.current = null;
+      });
+    }
+    return cardPngPromise.current;
+  };
+
+  useEffect(() => {
+    if (view !== 'overview') return;
+    // Pre-export in the background; failures just clear the cache so a tap retries.
+    void getCardPng().catch(() => {});
+  }, [view, name, language, avatarVariant, roomName, roomRole]);
+
+  const runShare = async (kind: 'share' | 'copy') => {
+    if (shareInFlight.current) return;
+    shareInFlight.current = true;
+    setShareBusy(true);
     setShareStatus('');
-    const text = `Taalmel · ${name.trim() || 'Guest'} · listens in ${langLabel}`;
     try {
-      if (typeof navigator.share === 'function') {
-        await navigator.share({ title: 'My Taalmel crew card', text });
-        setShareStatus('Shared');
-        return;
-      }
-      throw new Error('no-share');
-    } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') return;
-      try {
-        await navigator.clipboard.writeText(text);
-        setShareStatus('Profile copied.');
-      } catch {
-        setShareStatus('Sharing is unavailable on this device.');
-      }
+      const meta = {
+        title: 'My Taalmel crew card',
+        text: `Taalmel · ${name.trim() || 'Guest'} · listens in ${langLabel}`,
+      };
+      const outcome: ShareCardOutcome =
+        kind === 'share'
+          ? await shareCrewCardImage(getCardPng, meta)
+          : await copyCrewCardImage(getCardPng, meta);
+      setShareStatus(
+        outcome === 'cancelled'
+          ? ''
+          : outcome === 'shared'
+            ? 'Shared'
+            : outcome === 'copied'
+              ? 'Card image copied.'
+              : outcome === 'downloaded'
+                ? 'Card image downloaded.'
+                : "Couldn't share your card. Please try again.",
+      );
+    } catch {
+      setShareStatus("Couldn't share your card. Please try again.");
+    } finally {
+      shareInFlight.current = false;
+      setShareBusy(false);
     }
   };
 
@@ -377,7 +423,7 @@ export default function AccountPage() {
               <i />
               <i />
             </div>
-            <div className="badge">
+            <div className="badge" ref={cardRef}>
               <div className="badge__canopy">
                 <img src="/logo.png" alt="Taalmel" width={90} height={44} />
               </div>
@@ -401,8 +447,21 @@ export default function AccountPage() {
             </div>
           </div>
           <div className="stack">
-            <button type="button" className="btn btn--primary" onClick={() => void shareCard()}>
-              {shareStatus === 'Shared' ? 'Shared' : 'Share card'}
+            <button
+              type="button"
+              className="btn btn--primary"
+              disabled={shareBusy}
+              onClick={() => void runShare('share')}
+            >
+              {shareBusy ? 'Preparing card…' : shareStatus === 'Shared' ? 'Shared' : 'Share card'}
+            </button>
+            <button
+              type="button"
+              className="linkbtn"
+              disabled={shareBusy}
+              onClick={() => void runShare('copy')}
+            >
+              Copy card image
             </button>
             <button type="button" className="linkbtn" onClick={() => go('edit')}>
               Edit profile

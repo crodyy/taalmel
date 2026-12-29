@@ -11,6 +11,24 @@ const mocks = vi.hoisted(() => ({
   updateMember: vi.fn(),
 }));
 
+const shareMocks = vi.hoisted(() => ({
+  exportCrewCardPng: vi.fn(
+    async (_node: HTMLElement): Promise<Blob> => new Blob(['png'], { type: 'image/png' }),
+  ),
+  shareCrewCardImage: vi.fn(
+    async (
+      _getPng: () => Promise<Blob>,
+      _meta?: { title?: string; text?: string },
+    ): Promise<'shared' | 'downloaded' | 'cancelled' | 'failed'> => 'shared',
+  ),
+  copyCrewCardImage: vi.fn(
+    async (
+      _getPng: () => Promise<Blob>,
+      _meta?: { title?: string; text?: string },
+    ): Promise<'copied' | 'downloaded' | 'failed'> => 'copied',
+  ),
+}));
+
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: mocks.push }),
 }));
@@ -26,6 +44,14 @@ vi.mock('@/lib/transport', () => ({
     previewRoom: mocks.previewRoom,
     updateMember: mocks.updateMember,
   },
+}));
+
+vi.mock('@/lib/shareCard', () => ({
+  CREW_CARD_FILENAME: 'taalmel-crew-card.png',
+  CREW_CARD_PIXEL_RATIO: 3,
+  exportCrewCardPng: shareMocks.exportCrewCardPng,
+  shareCrewCardImage: shareMocks.shareCrewCardImage,
+  copyCrewCardImage: shareMocks.copyCrewCardImage,
 }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -81,6 +107,9 @@ const selfMember = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  shareMocks.exportCrewCardPng.mockResolvedValue(new Blob(['png'], { type: 'image/png' }));
+  shareMocks.shareCrewCardImage.mockResolvedValue('shared');
+  shareMocks.copyCrewCardImage.mockResolvedValue('copied');
   localStorage.clear();
   mocks.fetchGuestSessionMe.mockResolvedValue({
     guest: { id: 'guest-1' },
@@ -194,5 +223,82 @@ describe('Account voice save', () => {
     const female = buttonByText('Female voice');
     expect(female.disabled).toBe(true);
     expect(document.body.textContent).toContain('Punjabi uses the default voice');
+  });
+});
+
+describe('Account crew card sharing', () => {
+  it('pre-exports the badge PNG and shares it through the native sheet path', async () => {
+    await renderPage();
+
+    expect(shareMocks.exportCrewCardPng).toHaveBeenCalled();
+    const node = shareMocks.exportCrewCardPng.mock.calls[0]?.[0];
+    expect(node).toBeInstanceOf(HTMLElement);
+    expect((node as HTMLElement).classList.contains('badge')).toBe(true);
+
+    await click(buttonByText('Share card'));
+
+    expect(shareMocks.shareCrewCardImage).toHaveBeenCalledTimes(1);
+    const [getPng, meta] = shareMocks.shareCrewCardImage.mock.calls[0]!;
+    await expect(getPng()).resolves.toBeInstanceOf(Blob);
+    expect(meta?.title).toBe('My Taalmel crew card');
+    expect(buttonByText('Shared')).toBeTruthy();
+  });
+
+  it('shows download feedback when sharing falls back to a PNG download', async () => {
+    shareMocks.shareCrewCardImage.mockResolvedValue('downloaded');
+    await renderPage();
+    await click(buttonByText('Share card'));
+    expect(statusText()).toBe('Card image downloaded.');
+  });
+
+  it('copies the card image via the separate copy option', async () => {
+    await renderPage();
+    await click(buttonByText('Copy card image'));
+    expect(shareMocks.copyCrewCardImage).toHaveBeenCalledTimes(1);
+    expect(statusText()).toBe('Card image copied.');
+  });
+
+  it('shows no error when the share sheet is cancelled', async () => {
+    shareMocks.shareCrewCardImage.mockResolvedValue('cancelled');
+    await renderPage();
+    await click(buttonByText('Share card'));
+    expect(statusText()).toBe('');
+    expect(buttonByText('Share card')).toBeTruthy();
+  });
+
+  it('shows a generic failure message when sharing fails', async () => {
+    shareMocks.shareCrewCardImage.mockResolvedValue('failed');
+    await renderPage();
+    await click(buttonByText('Share card'));
+    expect(statusText()).toBe("Couldn't share your card. Please try again.");
+    expect(buttonByText('Share card').disabled).toBe(false);
+  });
+
+  it('prevents duplicate share attempts while one is in flight', async () => {
+    let resolveShare: (value: 'shared') => void = () => {};
+    shareMocks.shareCrewCardImage.mockImplementation(
+      () =>
+        new Promise<'shared'>((resolve) => {
+          resolveShare = resolve;
+        }),
+    );
+    await renderPage();
+
+    const shareButton = buttonByText('Share card');
+    await click(shareButton);
+
+    expect(buttonByText('Preparing card…').disabled).toBe(true);
+    expect(buttonByText('Copy card image').disabled).toBe(true);
+
+    await click(shareButton);
+    expect(shareMocks.shareCrewCardImage).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveShare('shared');
+    });
+    await flush();
+
+    expect(shareMocks.shareCrewCardImage).toHaveBeenCalledTimes(1);
+    expect(buttonByText('Shared').disabled).toBe(false);
   });
 });
