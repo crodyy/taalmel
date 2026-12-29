@@ -438,12 +438,13 @@ export default function AccountPage() {
           >
             <div className="badge badge-export" ref={cardRef}>
               <div className="lanyard" aria-hidden="true">
-                <i />
-                <i />
-                <span className="lanyard__clasp">
-                  <span className="lanyard__ring" />
-                  <span className="lanyard__clip" />
+                <span className="lanyard__strap lanyard__strap--left">
+                  <span className="lanyard__strap-fill" />
                 </span>
+                <span className="lanyard__strap lanyard__strap--right">
+                  <span className="lanyard__strap-fill" />
+                </span>
+                <span className="lanyard__clasp" />
               </div>
               <div className="badge">
                 <div className="badge__canopy">

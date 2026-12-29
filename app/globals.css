@@ -828,56 +828,55 @@ body:has(.setup, .language-step) .appnav {
   position: relative;
   z-index: 2;
   margin-inline: auto;
-  margin-bottom: -14px;
-  width: 190px;
-  height: 94px;
+  margin-bottom: -18px;
+  width: min(190px, 60vw);
+  height: 126px;
 }
-.lanyard i {
+.lanyard__strap {
   position: absolute;
   top: 0;
-  width: 24px;
-  height: 112px;
+  bottom: 8px; /* The straps terminate beneath the black clasp. */
+  width: 50%;
+  background: #efb275;
+  overflow: hidden;
+}
+.lanyard__strap--left {
+  left: 0;
+  clip-path: polygon(0 0, 48% 0, 100% 100%, 60% 100%);
+  filter: drop-shadow(-2px 2px 3px rgba(43, 33, 26, 0.3));
+}
+.lanyard__strap--right {
+  right: 0;
+  clip-path: polygon(52% 0, 100% 0, 40% 100%, 0 100%);
+}
+.lanyard__strap::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  /* Thin, straight gold piping along both long edges of each strap. */
+  background: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22100%22%20height%3D%22126%22%20viewBox%3D%220%200%20100%20126%22%3E%3Cpath%20d%3D%22M2%202%20L98%20124%20M48%202%20L60%20124%22%20fill%3D%22none%22%20stroke%3D%22%23efb275%22%20stroke-width%3D%221.6%22%20stroke-linecap%3D%22round%22%2F%3E%3C%2Fsvg%3E") center / 100% 100% no-repeat;
+}
+.lanyard__strap--right::after {
+  transform: scaleX(-1);
+}
+.lanyard__strap-fill {
+  position: absolute;
+  inset: 2px 3px 3px;
   background: linear-gradient(90deg, var(--canopy-deep), var(--canopy) 55%, var(--canopy-deep));
-  outline: 1px dashed #efb275;
-  outline-offset: -4px;
-  transform-origin: top center;
-}
-.lanyard i:first-child {
-  left: 38px;
-  transform: rotate(30deg);
-}
-.lanyard i:last-child {
-  right: 38px;
-  transform: rotate(-30deg);
 }
 .lanyard__clasp {
   position: absolute;
   left: 50%;
-  bottom: -4px;
+  bottom: 8px;
   transform: translateX(-50%);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  z-index: 2;
-}
-.lanyard__ring {
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  border: 4px solid #a79d8e;
-  background: transparent;
-  box-shadow:
-    inset 0 1px 2px rgba(43, 33, 26, 0.45),
-    0 1px 2px rgba(43, 33, 26, 0.25);
-}
-.lanyard__clip {
-  width: 16px;
-  height: 20px;
-  margin-top: -5px;
-  border-radius: 3px 3px 7px 7px;
-  background: linear-gradient(90deg, #8f867a, #ddd6ca 45%, #d8d2c7 60%, #8f867a);
-  border: 1px solid #7d7569;
-  box-shadow: 0 1px 3px rgba(43, 33, 26, 0.3);
+  z-index: 3;
+  width: 76px;
+  height: 10px;
+  border-radius: 6px;
+  background: #211b17;
+  box-shadow: 0 1px 2px rgba(43, 33, 26, 0.3);
 }
 .badge-wrap > .stack,
 .badge {
