@@ -108,6 +108,7 @@ interface TaskRow {
   location: string;
   headcount: number;
   status: string;
+  source_language: string;
   created_at: Date | string;
 }
 
@@ -121,12 +122,13 @@ function mapTask(row: TaskRow): StoredTask {
     location: row.location,
     headcount: row.headcount,
     status: row.status,
+    sourceLanguage: (row.source_language ?? 'en') as Language,
     createdAt: toIso(row.created_at),
   };
 }
 
 const TASK_COLUMNS =
-  'id, room_id, source_message_id, created_by, action, location, headcount, status, created_at';
+  'id, room_id, source_message_id, created_by, action, location, headcount, status, source_language, created_at';
 
 interface MessageRow {
   id: string;
@@ -1000,8 +1002,8 @@ export class PostgresRoomStore implements RoomStore {
 
   async insertTask(input: NewTaskInput): Promise<StoredTask> {
     const result = await this.pool.query<TaskRow>(
-      `insert into tasks (room_id, source_message_id, created_by, action, location, headcount)
-       values ($1, $2, $3, $4, $5, $6)
+      `insert into tasks (room_id, source_message_id, created_by, action, location, headcount, source_language)
+       values ($1, $2, $3, $4, $5, $6, $7)
        returning ${TASK_COLUMNS}`,
       [
         input.roomId,
@@ -1010,6 +1012,7 @@ export class PostgresRoomStore implements RoomStore {
         input.action,
         input.location,
         input.headcount,
+        input.sourceLanguage,
       ],
     );
     const row = result.rows[0];
@@ -1084,16 +1087,22 @@ export class PostgresRoomStore implements RoomStore {
       list.push({ memberId: r.member_id, accepted: r.accepted, done: r.done });
       byTask.set(r.task_id, list);
     }
-    return visible.map((row): TaskView => ({
-      id: row.id,
-      sourceMessageId: row.source_message_id ?? '',
-      createdBy: row.created_by,
-      action: row.action,
-      location: row.location,
-      headcount: row.headcount,
-      status: row.status,
-      responses: byTask.get(row.id) ?? [],
-    }));
+    return visible.map((row): TaskView => {
+      const sourceLanguage = (row.source_language ?? 'en') as Language;
+      return {
+        id: row.id,
+        sourceMessageId: row.source_message_id ?? '',
+        createdBy: row.created_by,
+        action: row.action,
+        location: row.location,
+        headcount: row.headcount,
+        status: row.status,
+        sourceLanguage,
+        textLanguage: sourceLanguage,
+        localized: false,
+        responses: byTask.get(row.id) ?? [],
+      };
+    });
   }
 
   async respondToTask(

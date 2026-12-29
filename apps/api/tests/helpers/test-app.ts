@@ -630,6 +630,7 @@ export class MemoryRoomStore implements RoomStore {
       action: input.action,
       location: input.location,
       headcount: input.headcount,
+      sourceLanguage: input.sourceLanguage,
       status: 'draft',
       createdAt: new Date().toISOString(),
     };
@@ -673,6 +674,9 @@ export class MemoryRoomStore implements RoomStore {
         location: t.location,
         headcount: t.headcount,
         status: t.status,
+        sourceLanguage: t.sourceLanguage,
+        textLanguage: t.sourceLanguage,
+        localized: false,
         responses: [...(this.taskResponses.get(t.id)?.entries() ?? [])].map(
           ([memberId, r]) => ({ memberId, accepted: r.accepted, done: r.done }),
         ),

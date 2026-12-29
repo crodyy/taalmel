@@ -80,6 +80,15 @@ async function mapLimit<T, R>(
   return results;
 }
 
+function taskContentHash(action: string, location: string): string {
+  const text = `${action}\n${location}`;
+  let hash = 5381;
+  for (let i = 0; i < text.length; i += 1) {
+    hash = ((hash << 5) + hash + text.charCodeAt(i)) >>> 0;
+  }
+  return hash.toString(36);
+}
+
 function toFrontendLanguage(code: string | null, fallback: Language): Language {
   if (code === null) {
     return fallback;
@@ -175,6 +184,7 @@ export class RoomService {
   private readonly sarvamClient: SarvamClientPort | null;
   private readonly now: () => number;
   private readonly logger: RoomServiceOptions['logger'];
+  private readonly taskLocalizationCache = new Map<string, { action: string; location: string }>();
   private messageEventHandler: ((event: Slice2MessageEvent) => void | Promise<void>) | null = null;
   private processingPromise: Promise<{ processed: number }> | null = null;
 
@@ -935,6 +945,7 @@ export class RoomService {
           action: draft.action ?? '',
           location: draft.location ?? '',
           headcount: Math.min(50, Math.max(1, draft.headcount ?? 1)),
+          sourceLanguage: input.sourceLanguage,
         });
       }
     } catch {
@@ -1443,6 +1454,7 @@ export class RoomService {
       action: input.action,
       location: input.location ?? '',
       headcount: input.headcount ?? 1,
+      sourceLanguage: member.language,
     });
     await this.touch(room.id);
     return this.taskResult(room, member.memberId, task.id);
@@ -1479,8 +1491,34 @@ export class RoomService {
         );
       }
     }
-    await this.store.updateTask(taskId, patch);
+    const updated = await this.store.updateTask(taskId, patch);
     await this.touch(room.id);
+    if (updated.status === 'published') {
+      // Best-effort precompute per active listener language so the socket
+      // broadcast (cache-only) can localize immediately.
+      try {
+        const active = await this.store.listActiveMembers(room.id);
+        const languages = [
+          ...new Set(active.map((m) => m.listeningLanguage)),
+        ].filter((l) => l !== updated.sourceLanguage);
+        const asView: TaskView = {
+          id: updated.id,
+          sourceMessageId: updated.sourceMessageId ?? '',
+          createdBy: updated.createdBy,
+          action: updated.action,
+          location: updated.location,
+          headcount: updated.headcount,
+          status: updated.status,
+          sourceLanguage: updated.sourceLanguage,
+          textLanguage: updated.sourceLanguage,
+          localized: false,
+          responses: [],
+        };
+        await Promise.all(languages.map((l) => this.localizeTask(asView, l)));
+      } catch {
+        // localization is best-effort; buildState retries on demand
+      }
+    }
     return this.taskResult(room, member.memberId, taskId);
   }
 
@@ -1504,6 +1542,68 @@ export class RoomService {
     return this.taskResult(room, member.memberId, taskId);
   }
 
+  private taskLocalizationKey(task: TaskView, language: Language): string {
+    return `${task.id}:${language}:${taskContentHash(task.action, task.location)}`;
+  }
+
+  /**
+   * Localize one published task for a listener language. Drafts and
+   * same-language tasks are returned untouched (never sent to translate).
+   * Failures/no-client fall back to the original text, labeled as such,
+   * and are not cached so a later build can retry.
+   */
+  private async localizeTask(task: TaskView, language: Language): Promise<TaskView> {
+    const original: TaskView = { ...task, textLanguage: task.sourceLanguage, localized: false };
+    if (task.status !== 'published' || language === task.sourceLanguage) {
+      return original;
+    }
+    const key = this.taskLocalizationKey(task, language);
+    const cached = this.taskLocalizationCache.get(key);
+    if (cached !== undefined) {
+      return { ...task, action: cached.action, location: cached.location, textLanguage: language, localized: true };
+    }
+    if (this.sarvamClient === null) {
+      return original;
+    }
+    try {
+      const translatedAction = (
+        await translateText(this.sarvamClient, {
+          text: task.action,
+          sourceLanguageCode: task.sourceLanguage,
+          targetLanguageCode: language,
+          style: 'formal',
+        })
+      ).translatedText;
+      let translatedLocation = task.location;
+      if (task.location.length > 0) {
+        translatedLocation = (
+          await translateText(this.sarvamClient, {
+            text: task.location,
+            sourceLanguageCode: task.sourceLanguage,
+            targetLanguageCode: language,
+            style: 'formal',
+          })
+        ).translatedText;
+      }
+      this.taskLocalizationCache.set(key, { action: translatedAction, location: translatedLocation });
+      return { ...task, action: translatedAction, location: translatedLocation, textLanguage: language, localized: true };
+    } catch {
+      return original;
+    }
+  }
+
+  /** Sync cache-only localization for socket broadcasts (published only). */
+  getCachedTaskLocalization(task: TaskView, language: Language): TaskView {
+    if (task.status !== 'published' || language === task.sourceLanguage) {
+      return { ...task, textLanguage: task.sourceLanguage, localized: false };
+    }
+    const cached = this.taskLocalizationCache.get(this.taskLocalizationKey(task, language));
+    if (cached === undefined) {
+      return task;
+    }
+    return { ...task, action: cached.action, location: cached.location, textLanguage: language, localized: true };
+  }
+
   private async buildState(
     room: RoomRecord,
     viewerMemberId: string | null = null,
@@ -1525,10 +1625,14 @@ export class RoomService {
     // it intentionally includes drafts so per-socket filtering in
     // filterStateForSocket can deliver each draft to its creator alone.
     // It must never be returned directly over HTTP.
-    const tasks =
+    const visibleTasks =
       viewerMemberId === null
         ? allTasks
         : allTasks.filter((t) => t.status !== 'draft' || t.createdBy === viewerMemberId);
+    const tasks =
+      viewer === null
+        ? visibleTasks.map((t) => ({ ...t, textLanguage: t.sourceLanguage, localized: false }))
+        : await Promise.all(visibleTasks.map((t) => this.localizeTask(t, viewer.listeningLanguage)));
 
     const messages =
       viewer === null

@@ -293,9 +293,15 @@ export function createRealtime(
     // Task drafts are private to their creator. Broadcast payloads may carry
     // drafts (null-viewer buildState) solely so this filter can deliver each
     // draft to its owner; a socket without a session never receives drafts.
-    const tasks = state.tasks.filter(
+    const visible = state.tasks.filter(
       (t) => t.status !== 'draft' || (session !== undefined && t.createdBy === session.memberId),
     );
+    // Cache-only per-listener localization for published tasks; a cache miss
+    // keeps the broadcast original (buildState on join/HTTP warms the cache).
+    const tasks =
+      session === undefined
+        ? visible
+        : visible.map((t) => roomService.getCachedTaskLocalization(t, session.listeningLanguage));
     if (session === undefined) {
       return { ...state, tasks };
     }

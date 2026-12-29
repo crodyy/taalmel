@@ -47,6 +47,9 @@ export interface TaskView {
   location: string;
   headcount: number;
   status: string;
+  sourceLanguage: Language;
+  textLanguage: Language;
+  localized: boolean;
   responses: { memberId: string; accepted: boolean; done: boolean }[];
 }
 
@@ -59,6 +62,7 @@ export interface StoredTask {
   location: string;
   headcount: number;
   status: string;
+  sourceLanguage: Language;
   createdAt: string;
 }
 
@@ -69,6 +73,7 @@ export interface NewTaskInput {
   action: string;
   location: string;
   headcount: number;
+  sourceLanguage: Language;
 }
 
 export interface TaskPatch {

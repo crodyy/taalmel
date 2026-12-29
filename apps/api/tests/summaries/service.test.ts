@@ -53,6 +53,9 @@ function task(overrides: Partial<TaskView> & { id: string }): TaskView {
     location: 'Main gate',
     headcount: 2,
     status: 'published',
+    sourceLanguage: 'en',
+    textLanguage: 'en',
+    localized: false,
     responses: [],
     ...overrides,
   };
