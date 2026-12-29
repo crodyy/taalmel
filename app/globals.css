@@ -17,6 +17,7 @@
   --accent-hover: #8a3f1e;
   --accent-ink: #fff8ef;
   --gold: #b98a2f;
+  --danger: #b3261e;
   --sage: #7d8b6f;
   --radius: 12px;
   --radius-lg: 20px;
@@ -807,44 +808,76 @@ body:has(.setup, .language-step) .appnav {
   align-items: center;
   margin-top: -32px;
 }
+.badge-export {
+  width: min(336px, 86vw);
+  margin-inline: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+/* Wrapper keeps the historical `badge` hook (export consumers/tests look for
+   it) but must not paint the card box around the lanyard above it. */
+.badge.badge-export {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: visible;
+}
 .lanyard {
   position: relative;
+  z-index: 2;
   margin-inline: auto;
-  width: 36px;
-  height: 100px;
+  margin-bottom: -14px;
+  width: 190px;
+  height: 94px;
 }
 .lanyard i {
   position: absolute;
-  inset: -14px 0 0;
-  background: var(--canopy);
-  outline: 1px solid #efb275;
-  outline-offset: -3px;
-  transform-origin: bottom center;
+  top: 0;
+  width: 24px;
+  height: 112px;
+  background: linear-gradient(90deg, var(--canopy-deep), var(--canopy) 55%, var(--canopy-deep));
+  outline: 1px dashed #efb275;
+  outline-offset: -4px;
+  transform-origin: top center;
 }
 .lanyard i:first-child {
-  transform: rotate(-16deg);
+  left: 38px;
+  transform: rotate(30deg);
 }
 .lanyard i:last-child {
-  transform: rotate(16deg);
+  right: 38px;
+  transform: rotate(-30deg);
 }
-.lanyard i:last-child::before {
-  content: '';
+.lanyard__clasp {
   position: absolute;
-  width: 58px;
-  height: 28px;
   left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%) rotate(90deg);
-  background: url('/logo.png') center / 58px auto no-repeat;
+  bottom: -4px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  z-index: 2;
 }
-.lanyard::after {
-  content: '';
-  position: absolute;
-  z-index: 1;
-  inset: auto -4px -5px;
-  height: 10px;
-  background: var(--ink);
-  border-radius: 6px;
+.lanyard__ring {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 4px solid #a79d8e;
+  background: transparent;
+  box-shadow:
+    inset 0 1px 2px rgba(43, 33, 26, 0.45),
+    0 1px 2px rgba(43, 33, 26, 0.25);
+}
+.lanyard__clip {
+  width: 16px;
+  height: 20px;
+  margin-top: -5px;
+  border-radius: 3px 3px 7px 7px;
+  background: linear-gradient(90deg, #8f867a, #ddd6ca 45%, #d8d2c7 60%, #8f867a);
+  border: 1px solid #7d7569;
+  box-shadow: 0 1px 3px rgba(43, 33, 26, 0.3);
 }
 .badge-wrap > .stack,
 .badge {
@@ -916,6 +949,14 @@ body:has(.setup, .language-step) .appnav {
   display: block;
   width: 90px;
   margin: auto;
+}
+.badge__powered {
+  margin: 8px 0 0;
+  text-align: center;
+  color: var(--accent-ink);
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
 }
 .badge__body {
   padding: 0 20px 20px;
@@ -1273,6 +1314,133 @@ body:has(.setup, .language-step) .appnav {
   color: var(--accent);
   background: var(--surface);
   border-color: var(--accent);
+}
+.room-code-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.room-panel .room-code {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 4px 0 10px;
+}
+.room-leave {
+  flex: none;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1.5px solid var(--danger);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--danger);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.room-leave:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.room-expand {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 2px;
+  padding: 6px 2px;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.room-expand__chev {
+  display: inline-block;
+  transition: transform 0.15s ease;
+}
+.room-expand[aria-expanded='true'] .room-expand__chev {
+  transform: rotate(180deg);
+}
+.room-panel__expanded {
+  margin-top: 2px;
+}
+.catchup-prompt {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+  padding: var(--panel-padding);
+  margin-bottom: 12px;
+}
+.catchup-prompt h2 {
+  margin: 0 0 6px;
+  font-size: 1rem;
+}
+.catchup-prompt p {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.catchup-prompt__actions {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.my-rooms {
+  margin-top: 28px;
+}
+.my-room.card {
+  margin: 0;
+  padding: 14px 18px;
+}
+.my-room__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.my-room__info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.my-room__info span {
+  color: var(--muted);
+  font-size: 0.9rem;
+  font-weight: 400;
+}
+.my-room__actions {
+  display: flex;
+  gap: 6px;
+  flex: none;
+  align-items: center;
+}
+.my-room__actions .btn,
+.my-room__delete {
+  min-height: 44px;
+}
+.my-room__delete {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+.my-room__confirm {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line);
+}
+.my-room__confirm p {
+  margin: 0 0 8px;
+}
+.my-room__confirm .row {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.my-room__confirm .btn {
+  min-height: 44px;
 }
 .room__head .row {
   gap: 6px;

@@ -4,9 +4,16 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { PlusIcon, UsersIcon } from '@/components/Icons';
 import { LANGUAGE_NAMES } from '@/lib/types';
 import { useRouter } from 'next/navigation';
-import { loadProfile, loadRecentRooms, rememberRoom } from '@/lib/profile';
+import { loadProfile, rememberRoom } from '@/lib/profile';
 import { transport } from '@/lib/transport';
-import { apiErrorMessage, fetchGuestSessionMe, pingHealth } from '@/lib/api';
+import {
+  apiErrorMessage,
+  deleteRoom,
+  fetchGuestSessionMe,
+  listMyRooms,
+  pingHealth,
+  type MyRooms,
+} from '@/lib/api';
 import { extractRoomCode, roomUrl } from '@/lib/room-resolve';
 import type { RoomPreview } from '@/lib/api';
 
@@ -29,9 +36,11 @@ export default function LobbyPage() {
   const [health, setHealth] = useState<Health>('pending');
   const [slow, setSlow] = useState(false);
   const [gaveUp, setGaveUp] = useState(false);
-  const [activeName, setActiveName] = useState('');
   const [activeRoom, setActiveRoom] = useState<string | null>(null);
-  const [recentRooms, setRecentRooms] = useState<{ code: string; name: string }[]>([]);
+  const [myRooms, setMyRooms] = useState<MyRooms | null>(null);
+  const [confirmDeleteCode, setConfirmDeleteCode] = useState<string | null>(null);
+  const [deletingCode, setDeletingCode] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState('');
   const [preview, setPreview] = useState<RoomPreview | null>(null);
   const [previewState, setPreviewState] = useState<'idle' | 'checking' | 'bad'>('idle');
   const pingRun = useRef(0);
@@ -69,6 +78,19 @@ export default function LobbyPage() {
     }
   }, []);
 
+  const loadMyRooms = useCallback(async () => {
+    try {
+      const rooms = await listMyRooms();
+      setMyRooms({
+        created: rooms.created ?? [],
+        active: rooms.active ?? null,
+        past: rooms.past ?? [],
+      });
+    } catch {
+      setMyRooms(null);
+    }
+  }, []);
+
   useEffect(() => {
     const profile = loadProfile();
     if (!profile) {
@@ -76,17 +98,15 @@ export default function LobbyPage() {
       return;
     }
     setProfileLang(LANGUAGE_NAMES[profile.language]);
-    setRecentRooms(loadRecentRooms());
     setReady(true);
     startAt.current = Date.now();
     void checkHealth();
+    void loadMyRooms();
     let active = true;
     fetchGuestSessionMe()
       .then((me) => {
         if (!active) return;
         setActiveRoom(me.activeRoomCode ?? null);
-        if (me.activeRoomCode)
-          setActiveName(loadRecentRooms().find((r) => r.code === me.activeRoomCode)?.name ?? '');
       })
       .catch(() => {
         if (active) setActiveRoom(null);
@@ -96,7 +116,7 @@ export default function LobbyPage() {
       pingRun.current += 1;
       if (retryTimer.current) window.clearTimeout(retryTimer.current);
     };
-  }, [router, checkHealth]);
+  }, [router, checkHealth, loadMyRooms]);
 
   // Invite preview while the field stays usable; stale checks never enable submit.
   useEffect(() => {
@@ -168,6 +188,20 @@ export default function LobbyPage() {
     setError('');
     setConfirmSwitch(false);
     setPanel(panel === next ? null : next);
+  };
+
+  const confirmDelete = async (code: string) => {
+    setDeletingCode(code);
+    setDeleteError('');
+    try {
+      await deleteRoom(code);
+      setConfirmDeleteCode(null);
+      await loadMyRooms();
+    } catch (err) {
+      setDeleteError(apiErrorMessage(err));
+    } finally {
+      setDeletingCode(null);
+    }
   };
 
   return (
@@ -304,25 +338,113 @@ export default function LobbyPage() {
           )}
         </section>
       )}
-      {activeRoom && (
-        <section className="active-room">
-          <h2>Active room</h2>
-          <a href={roomUrl(activeRoom)} className="card">
-            <strong>{activeName || 'Open room'}</strong>
-            <span>{activeRoom}</span>
-          </a>
+      {myRooms && myRooms.created.length > 0 && (
+        <section className="my-rooms" aria-label="Created rooms">
+          <h2>Created rooms</h2>
+          <ul className="roomlist">
+            {myRooms.created.map((room) => (
+              <li key={room.code} className="card my-room">
+                <div className="my-room__row">
+                  <span className="my-room__info">
+                    <strong>{room.name}</strong>
+                    <span>{room.code}</span>
+                  </span>
+                  <span className="my-room__actions">
+                    <a href={roomUrl(room.code)} className="btn btn--small">
+                      Open
+                    </a>
+                    {confirmDeleteCode !== room.code && (
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--small my-room__delete"
+                        aria-expanded={false}
+                        onClick={() => {
+                          setDeleteError('');
+                          setConfirmDeleteCode(room.code);
+                        }}
+                      >
+                        Delete
+                      </button>
+                    )}
+                  </span>
+                </div>
+                {confirmDeleteCode === room.code && (
+                  <div className="my-room__confirm" role="group" aria-label="Confirm delete room">
+                    <p>Delete permanently?</p>
+                    <p className="meta">
+                      Messages, audio, tasks and recaps in this room will be deleted and everyone
+                      in it will be disconnected. This cannot be undone.
+                    </p>
+                    {deleteError && (
+                      <p className="meta" role="alert">
+                        {deleteError}
+                      </p>
+                    )}
+                    <div className="row">
+                      <button
+                        type="button"
+                        className="btn btn--primary btn--small my-room__delete-confirm"
+                        disabled={deletingCode === room.code}
+                        onClick={() => void confirmDelete(room.code)}
+                      >
+                        {deletingCode === room.code ? 'Deleting…' : 'Confirm delete'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn--small"
+                        disabled={deletingCode === room.code}
+                        onClick={() => {
+                          setConfirmDeleteCode(null);
+                          setDeleteError('');
+                        }}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
         </section>
       )}
-      {recentRooms.length > 0 && (
-        <section className="recent-rooms" aria-label="Recent rooms">
-          <h2>Recent rooms</h2>
+      {myRooms?.active && (
+        <section className="my-rooms" aria-label="Active room">
+          <h2>Active</h2>
           <ul className="roomlist">
-            {recentRooms.map((room) => (
-              <li key={room.code}>
-                <a href={roomUrl(room.code)}>
-                  <strong>{room.name}</strong>
-                  <span>{room.code}</span>
-                </a>
+            <li className="card my-room">
+              <div className="my-room__row">
+                <span className="my-room__info">
+                  <strong>{myRooms.active.name}</strong>
+                  <span>{myRooms.active.code}</span>
+                </span>
+                <span className="my-room__actions">
+                  <a href={roomUrl(myRooms.active.code)} className="btn btn--small">
+                    Open
+                  </a>
+                </span>
+              </div>
+            </li>
+          </ul>
+        </section>
+      )}
+      {myRooms && myRooms.past.length > 0 && (
+        <section className="my-rooms" aria-label="Past rooms">
+          <h2>Past rooms</h2>
+          <ul className="roomlist">
+            {myRooms.past.map((room) => (
+              <li key={room.code} className="card my-room">
+                <div className="my-room__row">
+                  <span className="my-room__info">
+                    <strong>{room.name}</strong>
+                    <span>{room.code}</span>
+                  </span>
+                  <span className="my-room__actions">
+                    <a href={`/join?room=${room.code}`} className="btn btn--small">
+                      Rejoin
+                    </a>
+                  </span>
+                </div>
               </li>
             ))}
           </ul>

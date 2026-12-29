@@ -436,14 +436,20 @@ export default function AccountPage() {
               if (event.animationName === 'badge-settle') setBadgeSettled(true);
             }}
           >
-            <div className="lanyard" aria-hidden="true">
-              <i />
-              <i />
-            </div>
-            <div className="badge" ref={cardRef}>
-              <div className="badge__canopy">
-                <img src="/logo.png" alt="Taalmel" width={90} height={44} />
+            <div className="badge badge-export" ref={cardRef}>
+              <div className="lanyard" aria-hidden="true">
+                <i />
+                <i />
+                <span className="lanyard__clasp">
+                  <span className="lanyard__ring" />
+                  <span className="lanyard__clip" />
+                </span>
               </div>
+              <div className="badge">
+                <div className="badge__canopy">
+                  <img src="/logo.png" alt="Taalmel" width={90} height={44} />
+                  <p className="badge__powered">Powered by Sarvam</p>
+                </div>
               <div className="badge__body">
                 <div className="badge__face">
                   <CharacterAvatar kind={language} size={80} variant={avatarVariant} />
@@ -460,6 +466,7 @@ export default function AccountPage() {
                 <p className="badge__caption">
                   I listen in {LANGUAGE_NAMES[language]}. My crew hears their own language.
                 </p>
+              </div>
               </div>
             </div>
           </div>

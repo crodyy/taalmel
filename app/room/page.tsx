@@ -130,6 +130,9 @@ function RoomInner() {
   const [showNew, setShowNew] = useState(false);
   const [inviteLink, setInviteLink] = useState<string | null>(null);
   const [inviteCopied, setInviteCopied] = useState(false);
+  const [headerExpanded, setHeaderExpanded] = useState(false);
+  const [catchupDismissedKey, setCatchupDismissedKey] = useState<string | null>(null);
+  const [roomDeletedNotice, setRoomDeletedNotice] = useState<string | null>(null);
   const autoAudioRef = useRef<HTMLAudioElement | null>(null);
   const firstFeedRun = useRef(true);
   const snapshotPhaseRef = useRef(true);
@@ -369,6 +372,22 @@ function RoomInner() {
                   messageId: event.messageId,
                 },
               ]);
+            },
+            onRoomDeleted: (event) => {
+              if (!active) return;
+              if (event.code && event.code.trim().toUpperCase() !== code) return;
+              queueRef.current?.clear();
+              queueRef.current?.pause();
+              autoAudioRef.current?.pause();
+              autoAudioRef.current = null;
+              clearSession(code);
+              setRoomDeletedNotice(event.message || 'This room was deleted');
+              setStatus('disconnected');
+              // Hold the notice briefly so participants actually read it
+              // before being returned Home.
+              window.setTimeout(() => {
+                if (active) router.replace('/');
+              }, 1600);
             },
             onError: (message, errCode) => {
               if (!active) return;
@@ -724,6 +743,19 @@ function RoomInner() {
     ? (room.members.find((m) => m.id === floorHolderId) ?? null)
     : null;
 
+  const meJoinedAt = room.members.find((m) => m.id === me.id)?.joinedAt;
+  const catchupSeenKey = `taalmel:catchupSeen:${code}:${me.id}:${meJoinedAt ?? 'x'}`;
+  const catchupSeen = catchupDismissedKey === catchupSeenKey || readFlag(catchupSeenKey);
+  const showLateJoinPrompt = room.hasPriorActivity === true && !catchupSeen;
+  const markCatchupSeen = () => {
+    try {
+      window.sessionStorage.setItem(catchupSeenKey, '1');
+    } catch {
+      // in-state dismissal still applies for this render
+    }
+    setCatchupDismissedKey(catchupSeenKey);
+  };
+
   const membersCard = (
     <section className="members-card" aria-label="People">
       <h2>People</h2>
@@ -806,89 +838,117 @@ function RoomInner() {
             {room.members.length > 3 && <span>+{room.members.length - 3}</span>}
           </button>
         </div>
-        <p className="muted">
-          {code}
-          <br />
-          Listening in {LANGUAGE_NAMES[me.language]}
-        </p>
+        <div className="room-code-row">
+          <p className="muted room-code">
+            {code}
+            <br />
+            Listening in {LANGUAGE_NAMES[me.language]}
+          </p>
+          <button
+            type="button"
+            className="room-leave"
+            disabled={leaving}
+            onClick={() => void leave()}
+          >
+            {leaving ? 'Leaving…' : 'Leave room'}
+          </button>
+        </div>
         <button className="btn room-tasks" onClick={() => tasksRef.current?.showModal()}>
           Tasks ({tasks.filter((t) => t.status !== 'closed').length})
         </button>
-        <div className="searchbox" style={{ marginTop: 14 }}>
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search messages"
-            aria-label="Search messages"
-          />
-          {query && (
-            <button type="button" className="linkbtn" onClick={() => setQuery('')}>
-              Clear search
-            </button>
-          )}
-        </div>
-
-        <div className="room__head">
-          <div className="row">
-            {!audioEnabled && (
-              <button type="button" className="btn btn--primary btn--small" onClick={enableAudio}>
-                Enable audio
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn btn--ghost btn--small"
-              aria-pressed={muted}
-              onClick={toggleMute}
-            >
-              {muted ? 'Unmute' : 'Mute'}
-            </button>
-            <button
-              type="button"
-              className="btn btn--ghost btn--small"
-              disabled={leaving}
-              onClick={() => void leave()}
-            >
-              {leaving ? 'Leaving…' : 'Leave room'}
-            </button>
-          </div>
-          {inviteLink && (
-            <p className="muted" role="status" style={{ flexBasis: '100%', marginTop: 8 }}>
-              {inviteCopied ? (
-                'Invite link copied.'
-              ) : (
-                <>
-                  Copying failed — share this link: <a href={inviteLink}>{inviteLink}</a>
-                </>
+        <button
+          type="button"
+          className="room-expand"
+          aria-expanded={headerExpanded}
+          aria-controls="room-panel-expanded"
+          onClick={() => setHeaderExpanded((v) => !v)}
+        >
+          <span>{headerExpanded ? 'Show less' : 'Show more'}</span>
+          <span className="room-expand__chev" aria-hidden="true">
+            ▾
+          </span>
+        </button>
+        {headerExpanded && (
+          <div id="room-panel-expanded" className="room-panel__expanded">
+            <div className="searchbox" style={{ marginTop: 14 }}>
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search messages"
+                aria-label="Search messages"
+              />
+              {query && (
+                <button type="button" className="linkbtn" onClick={() => setQuery('')}>
+                  Clear search
+                </button>
               )}
-            </p>
-          )}
-        </div>
+            </div>
 
-        <div className="room-recap">
-          <button
-            type="button"
-            className="catchup"
-            disabled={summaryState.loading}
-            onClick={() => void runCatchup()}
-          >
-            {summaryState.loading ? '▸ Summarising…' : '▸ Catch me up'}
-          </button>
-          {summaryState.error && (
-            <p className="room-recap__error" role="alert">
-              {summaryState.error}
-            </p>
-          )}
-          {summaryState.english !== null &&
-            summaryState.native === null &&
-            me.language !== 'en' && (
-              <p className="muted" style={{ fontSize: '0.82rem', marginTop: 6 }}>
-                Native summary unavailable right now — showing English. Catch me up again to retry.
-              </p>
-            )}
-        </div>
+            <div className="room__head">
+              <div className="row">
+                {!audioEnabled && (
+                  <button
+                    type="button"
+                    className="btn btn--primary btn--small"
+                    onClick={enableAudio}
+                  >
+                    Enable audio
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--small"
+                  aria-pressed={muted}
+                  onClick={toggleMute}
+                >
+                  {muted ? 'Unmute' : 'Mute'}
+                </button>
+              </div>
+              {inviteLink && (
+                <p className="muted" role="status" style={{ flexBasis: '100%', marginTop: 8 }}>
+                  {inviteCopied ? (
+                    'Invite link copied.'
+                  ) : (
+                    <>
+                      Copying failed — share this link: <a href={inviteLink}>{inviteLink}</a>
+                    </>
+                  )}
+                </p>
+              )}
+            </div>
+
+            <div className="room-recap">
+              <button
+                type="button"
+                className="catchup"
+                disabled={summaryState.loading}
+                onClick={() => void runCatchup()}
+              >
+                {summaryState.loading ? '▸ Summarising…' : '▸ Catch me up'}
+              </button>
+              {summaryState.error && (
+                <p className="room-recap__error" role="alert">
+                  {summaryState.error}
+                </p>
+              )}
+              {summaryState.english !== null &&
+                summaryState.native === null &&
+                me.language !== 'en' && (
+                  <p className="muted" style={{ fontSize: '0.82rem', marginTop: 6 }}>
+                    Native summary unavailable right now — showing English. Catch me up again to
+                    retry.
+                  </p>
+                )}
+            </div>
+          </div>
+        )}
       </aside>
       <div className="room-main">
+        {roomDeletedNotice && (
+          <p className="muted" role="alert">
+            {roomDeletedNotice}
+          </p>
+        )}
         {(connectionNote || error) && (
           <p className="muted" role={error ? 'alert' : 'status'}>
             {error || connectionNote}
@@ -935,6 +995,36 @@ function RoomInner() {
         ))}
 
         <div className="feed" ref={feedRef}>
+          {showLateJoinPrompt && (
+            <section className="catchup-prompt" role="region" aria-label="Catch up on missed messages">
+              <h2>Catch up on what you missed?</h2>
+              <p>
+                This room had messages before you joined. Earlier messages stay private — Catch me
+                up summarises what happened without showing them.
+              </p>
+              <div className="row catchup-prompt__actions">
+                <button
+                  type="button"
+                  className="btn btn--primary btn--small"
+                  disabled={summaryState.loading}
+                  onClick={() => {
+                    markCatchupSeen();
+                    setHeaderExpanded(true);
+                    void runCatchup();
+                  }}
+                >
+                  Catch me up
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--small"
+                  onClick={markCatchupSeen}
+                >
+                  Dismiss
+                </button>
+              </div>
+            </section>
+          )}
           {visibleMessages.length === 0 ? (
             <div className="empty">
               <p>

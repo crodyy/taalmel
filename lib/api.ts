@@ -6,6 +6,7 @@ import type {
   RoomState,
   Task,
 } from './types';
+import { loadSession } from './profile';
 
 const DEFAULT_API_URL = 'http://localhost:4000';
 
@@ -194,6 +195,29 @@ export function createGuestSession(name: string, role: Role): Promise<GuestSessi
 /** Returns the cookie-identified guest session, or throws 401 when absent. */
 export function fetchGuestSessionMe(): Promise<GuestSession> {
   return request<GuestSession>('/api/v1/guest-sessions/me');
+}
+
+export interface MyRooms {
+  created: CreatedRoom[];
+  active: CreatedRoom | null;
+  past: CreatedRoom[];
+}
+
+/** Rooms for the cookie-identified guest, deduped server-side Created > Active > Past. */
+export function listMyRooms(): Promise<MyRooms> {
+  return request<MyRooms>('/api/v1/guest-sessions/me/rooms');
+}
+
+/**
+ * Permanently deletes a room (owner only; 403 otherwise). Sends the guest
+ * cookie always, plus the room bearer token when a session exists locally.
+ */
+export async function deleteRoom(code: string): Promise<void> {
+  const normalized = code.trim().toUpperCase();
+  await request<{ deleted: boolean; code: string }>(
+    `/api/v1/rooms/${encodeURIComponent(normalized)}`,
+    { method: 'DELETE', token: loadSession(normalized)?.token },
+  );
 }
 
 /** Joins as the cookie-identified guest; language locks for the meeting. */

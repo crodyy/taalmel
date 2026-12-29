@@ -10,6 +10,8 @@ export interface Member {
   language: Language;
   role: Role;
   voicePreset?: 'male' | 'female' | null;
+  /** ISO membership start, when the server includes it on the self entry. */
+  joinedAt?: string;
 }
 
 /** Local device profile (Account page). No login/auth yet. */
@@ -96,6 +98,8 @@ export interface RoomState {
   /** Monotonic per-room counter; clients discard states older than the last seen. */
   revision?: number;
   floor?: { memberId: string; expiresAt: string } | null;
+  /** Viewer-scoped: true when the room had activity before this member joined. */
+  hasPriorActivity?: boolean;
 }
 
 export interface RoomSummary {

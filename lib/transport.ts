@@ -65,6 +65,7 @@ export interface SubscribeOptions {
   onError?: (message: string, code?: string) => void;
   onFloor?: (event: FloorEvent) => void;
   onRenditionFailed?: (event: RenditionFailedEvent) => void;
+  onRoomDeleted?: (event: { code: string; message: string }) => void;
 }
 
 /**
@@ -150,6 +151,7 @@ interface ServerToClientEvents {
   'member:updated': (payload: MemberChangePayload) => void;
   'member:left': (payload: MemberLeftPayload) => void;
   'room:error': (payload: RoomErrorPayload) => void;
+  'room:deleted': (payload: { code: string; message: string }) => void;
   'floor:granted': (payload: FloorGrantedEvent) => void;
   'floor:released': (payload: FloorReleasedEvent) => void;
   'floor:expired': (payload: FloorReleasedEvent) => void;
@@ -250,6 +252,10 @@ class RealTransport implements Transport {
 
     socket.on('room:error', (payload) => {
       if (!disposed) options?.onError?.(payload.message, payload.code);
+    });
+
+    socket.on('room:deleted', (payload) => {
+      if (!disposed) options?.onRoomDeleted?.(payload);
     });
 
     socket.on('floor:granted', (payload) => {
