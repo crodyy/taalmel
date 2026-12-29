@@ -1,7 +1,7 @@
-"use client";
+'use client';
 
-import { useEffect, useRef, useState } from "react";
-import { LANGUAGES, LANGUAGE_NAMES, type Language, type Member, type Role } from "@/lib/types";
+import { useEffect, useRef, useState } from 'react';
+import { LANGUAGES, LANGUAGE_NAMES, type Language, type Member, type Role } from '@/lib/types';
 import {
   loadAvatarVariant,
   loadProfile,
@@ -16,22 +16,22 @@ import {
   type AvatarVariant,
   type RecapLanguage,
   type VoicePreset,
-} from "@/lib/profile";
-import { fetchGuestSessionMe, previewVoiceAudio } from "@/lib/api";
-import { transport } from "@/lib/transport";
-import { speak } from "@/components/MessageItem";
-import { CharacterAvatar, MicIcon, VolumeIcon } from "@/components/Icons";
-import LanguagePicker, { pickerLabel } from "@/components/LanguagePicker";
-import { GREETINGS } from "@/lib/greetings";
+} from '@/lib/profile';
+import { fetchGuestSessionMe, previewVoiceAudio } from '@/lib/api';
+import { transport } from '@/lib/transport';
+import { speak } from '@/components/MessageItem';
+import { CharacterAvatar, MicIcon, VolumeIcon } from '@/components/Icons';
+import LanguagePicker, { pickerLabel } from '@/components/LanguagePicker';
+import { GREETINGS } from '@/lib/greetings';
 
-type View = "overview" | "edit" | "voice" | "sound";
+type View = 'overview' | 'edit' | 'voice' | 'sound';
 
 export default function AccountPage() {
-  const [view, setView] = useState<View>("overview");
-  const [id, setId] = useState("");
-  const [name, setName] = useState("");
-  const [language, setLanguage] = useState<Language>("hi");
-  const [role, setRole] = useState<Role>("volunteer");
+  const [view, setView] = useState<View>('overview');
+  const [id, setId] = useState('');
+  const [name, setName] = useState('');
+  const [language, setLanguage] = useState<Language>('hi');
+  const [role, setRole] = useState<Role>('volunteer');
   const [hasProfile, setHasProfile] = useState(false);
   const [languageLocked, setLanguageLocked] = useState(false);
   const [activeRoomCode, setActiveRoomCode] = useState<string | null>(null);
@@ -39,15 +39,16 @@ export default function AccountPage() {
   const [roomRole, setRoomRole] = useState<Role | null>(null);
   const [guestId, setGuestId] = useState<string | null>(null);
   const [voicePreset, setVoicePreset] = useState<VoicePreset | null>(null);
-  const [voiceStatus, setVoiceStatus] = useState("");
+  const [voiceStatus, setVoiceStatus] = useState('');
   const [voiceBusy, setVoiceBusy] = useState(false);
-  const [avatarVariant, setAvatarVariant] = useState<AvatarVariant>("other");
-  const [recapLanguage, setRecapLanguage] = useState<RecapLanguage>("self");
-  const [micStatus, setMicStatus] = useState("");
+  const [avatarVariant, setAvatarVariant] = useState<AvatarVariant>('other');
+  const [recapLanguage, setRecapLanguage] = useState<RecapLanguage>('self');
+  const [micStatus, setMicStatus] = useState('');
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [saveStatus, setSaveStatus] = useState("");
-  const [shareStatus, setShareStatus] = useState("");
+  const [saveStatus, setSaveStatus] = useState('');
+  const [shareStatus, setShareStatus] = useState('');
   const [badgeSettled, setBadgeSettled] = useState(false);
+  const [back, setBack] = useState(false);
   const previewReq = useRef(0);
   const previewAudio = useRef<HTMLAudioElement | null>(null);
   const previewUrl = useRef<string | null>(null);
@@ -56,7 +57,10 @@ export default function AccountPage() {
   useEffect(() => {
     const p = loadProfile();
     if (p) {
-      setId(p.id); setName(p.name); setLanguage(p.language); setRole(p.role);
+      setId(p.id);
+      setName(p.name);
+      setLanguage(p.language);
+      setRole(p.role);
       setHasProfile(true);
     } else {
       setId(uid());
@@ -115,24 +119,24 @@ export default function AccountPage() {
     if (activeRoomCode) {
       try {
         const session = loadSession(activeRoomCode);
-        if (!session) throw new Error("no session");
+        if (!session) throw new Error('no session');
         await transport.updateMember(activeRoomCode, { ...session.member, name: clean });
-        setSaveStatus("Saved.");
+        setSaveStatus('Saved.');
       } catch {
-        setSaveStatus("Saved on this device only — the room update failed.");
+        setSaveStatus('Saved on this device only — the room update failed.');
         return; // stay for Retry
       }
     } else {
-      setSaveStatus("Saved on this device.");
+      setSaveStatus('Saved on this device.');
     }
-    setView("overview");
+    setView('overview');
   };
 
   const selectVoice = async (preset: VoicePreset) => {
     setVoicePreset(preset);
     saveVoicePreset(preset);
     if (!activeRoomCode) {
-      setVoiceStatus("Saved on this device.");
+      setVoiceStatus('Saved on this device.');
       return;
     }
     try {
@@ -143,15 +147,15 @@ export default function AccountPage() {
         state.members.find((m) => m.id === loadProfile()?.id);
       if (!self) {
         setVoiceStatus(
-          "Saved on this device only — you were not found in the active room, so the room was not updated. Tap the voice again to retry.",
+          'Saved on this device only — you were not found in the active room, so the room was not updated. Tap the voice again to retry.',
         );
         return;
       }
       await transport.updateMember(activeRoomCode, { ...self, voicePreset: preset } as Member);
-      setVoiceStatus("Voice saved for this room.");
+      setVoiceStatus('Voice saved for this room.');
     } catch {
       setVoiceStatus(
-        "Saved on this device only — the room update failed. Tap the voice again to retry.",
+        'Saved on this device only — the room update failed. Tap the voice again to retry.',
       );
     }
   };
@@ -170,22 +174,22 @@ export default function AccountPage() {
   const previewVoice = async () => {
     if (voiceBusy) {
       stopPreview();
-      setVoiceStatus("");
+      setVoiceStatus('');
       return;
     }
     if (voicePreset === null) {
-      setVoiceStatus("Choose Male voice or Female voice first, then preview it.");
+      setVoiceStatus('Choose Male voice or Female voice first, then preview it.');
       return;
     }
     const req = ++previewReq.current;
     setVoiceBusy(true);
-    setVoiceStatus("Loading Sarvam voice preview…");
+    setVoiceStatus('Loading Sarvam voice preview…');
     try {
       await fetchGuestSessionMe();
     } catch {
       if (req !== previewReq.current) return;
       setVoiceBusy(false);
-      setVoiceStatus("Join a room to preview your voice.");
+      setVoiceStatus('Join a room to preview your voice.');
       return;
     }
     try {
@@ -201,15 +205,17 @@ export default function AccountPage() {
         previewUrl.current = null;
         previewAudio.current = null;
         setVoiceBusy(false);
-        setVoiceStatus("");
+        setVoiceStatus('');
       };
       await audio.play();
       if (req !== previewReq.current) return;
-      setVoiceStatus("Playing preview… tap Stop to end it early.");
+      setVoiceStatus('Playing preview… tap Stop to end it early.');
     } catch {
       if (req !== previewReq.current) return;
       setVoiceBusy(false);
-      setVoiceStatus("Sarvam voice preview is unavailable right now. Your voice choice is still saved. Tap Preview voice to retry.");
+      setVoiceStatus(
+        'Sarvam voice preview is unavailable right now. Your voice choice is still saved. Tap Preview voice to retry.',
+      );
     }
   };
 
@@ -224,7 +230,7 @@ export default function AccountPage() {
   };
 
   const testMic = async () => {
-    setMicStatus("Recording a 2-second local test — speak now. Nothing uploads.");
+    setMicStatus('Recording a 2-second local test — speak now. Nothing uploads.');
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const rec = new MediaRecorder(stream);
@@ -233,7 +239,9 @@ export default function AccountPage() {
         stream.getTracks().forEach((t) => t.stop());
         micCleanup.current = null;
       };
-      rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+      rec.ondataavailable = (e) => {
+        if (e.data.size) chunks.push(e.data);
+      };
       rec.onstop = () => {
         stream.getTracks().forEach((t) => t.stop());
         micCleanup.current = null;
@@ -241,53 +249,58 @@ export default function AccountPage() {
         const audio = new Audio(url);
         audio.onended = () => URL.revokeObjectURL(url);
         void audio.play().catch(() => URL.revokeObjectURL(url));
-        setMicStatus("Recording played back — microphone works.");
+        setMicStatus('Recording played back — microphone works.');
       };
       rec.start();
       window.setTimeout(() => {
-        if (rec.state !== "inactive") rec.stop();
+        if (rec.state !== 'inactive') rec.stop();
       }, 2000);
     } catch {
-      setMicStatus("Microphone blocked. You can still listen and type in the room.");
+      setMicStatus('Microphone blocked. You can still listen and type in the room.');
     }
   };
 
   const shareCard = async () => {
-    setShareStatus("");
-    const text = `Taalmel · ${name.trim() || "Guest"} · listens in ${langLabel}`;
+    setShareStatus('');
+    const text = `Taalmel · ${name.trim() || 'Guest'} · listens in ${langLabel}`;
     try {
-      if (typeof navigator.share === "function") {
-        await navigator.share({ title: "My Taalmel crew card", text });
+      if (typeof navigator.share === 'function') {
+        await navigator.share({ title: 'My Taalmel crew card', text });
         return; // cancel returns quietly
       }
-      throw new Error("no-share");
+      throw new Error('no-share');
     } catch (err) {
-      if (err instanceof Error && err.name === "AbortError") return;
+      if (err instanceof Error && err.name === 'AbortError') return;
       try {
         await navigator.clipboard.writeText(text);
-        setShareStatus("Profile copied.");
+        setShareStatus('Profile copied.');
       } catch {
-        setShareStatus("Sharing is unavailable on this device.");
+        setShareStatus('Sharing is unavailable on this device.');
       }
     }
   };
 
-  const go = (next: View) => {
-    setSaveStatus("");
+  const go = (next: View, isBack = false) => {
+    setSaveStatus('');
+    setBack(isBack);
     setView(next);
   };
 
-  const voiceSummary = voicePreset === null
-    ? "Not set yet"
-    : `${voicePreset === "male" ? "Male" : "Female"} voice · ${recapLanguage === "en" ? "English recap" : `${LANGUAGE_NAMES[language]} recap`}`;
+  const voiceSummary =
+    voicePreset === null
+      ? 'Not set yet'
+      : `${voicePreset === 'male' ? 'Male' : 'Female'} voice · ${recapLanguage === 'en' ? 'English recap' : `${LANGUAGE_NAMES[language]} recap`}`;
 
   return (
     <div className="acct">
-      {view === "overview" && (
+      {view === 'overview' && (
         <div className="badge-wrap">
-          <div className="lanyard" aria-hidden="true"><i /><i /></div>
+          <div className="lanyard" aria-hidden="true">
+            <i />
+            <i />
+          </div>
           <div
-            className={`badge${badgeSettled ? "" : " badge--settle"}`}
+            className={`badge${badgeSettled ? '' : ' badge--settle'}`}
             onAnimationEnd={() => setBadgeSettled(true)}
           >
             <div className="badge__canopy">TAALमेल</div>
@@ -295,10 +308,12 @@ export default function AccountPage() {
               <div className="badge__face">
                 <CharacterAvatar kind={language} size={80} variant={avatarVariant} />
               </div>
-              <p className="badge__name" lang={undefined}>{name.trim() || "Guest"}</p>
+              <p className="badge__name" lang={undefined}>
+                {name.trim() || 'Guest'}
+              </p>
               {roomRole && roomName && (
                 <p className="badge__sub">
-                  {roomRole === "organizer" ? "Organizer" : "Volunteer"} · {roomName}
+                  {roomRole === 'organizer' ? 'Organizer' : 'Volunteer'} · {roomName}
                 </p>
               )}
               <p className="badge__lang">
@@ -307,40 +322,60 @@ export default function AccountPage() {
               </p>
             </div>
           </div>
-          <div className="stack" style={{ width: "min(300px, 80vw)" }}>
-            <button type="button" className="btn btn--primary" onClick={() => go("edit")}>
+          <div className="stack" style={{ width: 'min(300px, 80vw)' }}>
+            <button type="button" className="btn btn--primary" onClick={() => go('edit')}>
               Edit profile
             </button>
             <button type="button" className="linkbtn" onClick={() => void shareCard()}>
               Share card
             </button>
-            {shareStatus && <p className="meta" role="status" style={{ textAlign: "center" }}>{shareStatus}</p>}
-            {saveStatus && <p className={`savestate${saveStatus === "Saved." ? " savestate--ok" : ""}`} role="status" style={{ textAlign: "center" }}>{saveStatus}</p>}
+            {shareStatus && (
+              <p className="meta" role="status" style={{ textAlign: 'center' }}>
+                {shareStatus}
+              </p>
+            )}
+            {saveStatus && (
+              <p
+                className={`savestate${saveStatus === 'Saved.' ? ' savestate--ok' : ''}`}
+                role="status"
+                style={{ textAlign: 'center' }}
+              >
+                {saveStatus}
+              </p>
+            )}
           </div>
-          <div className="card" style={{ width: "100%" }}>
-            <button type="button" className="nvrow" onClick={() => go("voice")}>
+          <div className="card" style={{ width: '100%' }}>
+            <button type="button" className="nvrow" onClick={() => go('voice')}>
               <span className="nvrow__text">
                 <span className="nvrow__title">Voice &amp; recap</span>
                 <span className="nvrow__sub">{voiceSummary}</span>
               </span>
-              <span className="nvrow__chev" aria-hidden="true">›</span>
+              <span className="nvrow__chev" aria-hidden="true">
+                ›
+              </span>
             </button>
-            <button type="button" className="nvrow" onClick={() => go("sound")}>
+            <button type="button" className="nvrow" onClick={() => go('sound')}>
               <span className="nvrow__text">
                 <span className="nvrow__title">Sound &amp; microphone</span>
                 <span className="nvrow__sub">Test this device before speaking.</span>
               </span>
-              <span className="nvrow__chev" aria-hidden="true">›</span>
+              <span className="nvrow__chev" aria-hidden="true">
+                ›
+              </span>
             </button>
           </div>
         </div>
       )}
 
-      {view === "edit" && (
-        <div className="step">
-          <button type="button" className="linkbtn" onClick={() => go("overview")}>‹ Profile</button>
+      {view === 'edit' && (
+        <div className={`step${back ? ' step--back' : ''}`}>
+          <button type="button" className="linkbtn" onClick={() => go('overview', true)}>
+            ‹ Profile
+          </button>
           <h1>Edit profile</h1>
-          <p className="meta">Saved in this browser.{hasProfile ? "" : " Finish setup to continue to Home."}</p>
+          <p className="meta">
+            Saved in this browser.{hasProfile ? '' : ' Finish setup to continue to Home.'}
+          </p>
           {!hasProfile && (
             <div className="stack">
               <a href="/" className="btn btn--primary">
@@ -351,19 +386,33 @@ export default function AccountPage() {
           <form onSubmit={(e) => void saveName(e)}>
             <label>
               Display name
-              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Asha" maxLength={80} required />
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="e.g. Asha"
+                maxLength={80}
+                required
+              />
             </label>
             <label>Listening language</label>
             {languageLocked ? (
               <>
-                <p className="meta" lang={language} style={{ fontWeight: 700, color: "var(--ink)" }}>{langLabel}</p>
+                <p
+                  className="meta"
+                  lang={language}
+                  style={{ fontWeight: 700, color: 'var(--ink)' }}
+                >
+                  {langLabel}
+                </p>
                 <p className="meta">Locked for this room.</p>
               </>
             ) : (
               <button type="button" className="picker-btn" onClick={() => setPickerOpen(true)}>
                 <CharacterAvatar kind={language} size={32} variant="other" />
                 <span lang={language}>{pickerLabel(language)}</span>
-                <span className="picker-btn__chev" aria-hidden="true">▾</span>
+                <span className="picker-btn__chev" aria-hidden="true">
+                  ▾
+                </span>
               </button>
             )}
             <h2 style={{ marginTop: 24 }}>Avatar</h2>
@@ -371,7 +420,7 @@ export default function AccountPage() {
               Choose how you appear on this device. Your avatar and voice are separate.
             </p>
             <div className="voicegrid" role="radiogroup" aria-label="Avatar">
-              {(["female", "male", "other"] as const).map((variant) => (
+              {(['female', 'male', 'other'] as const).map((variant) => (
                 <button
                   key={variant}
                   type="button"
@@ -381,20 +430,20 @@ export default function AccountPage() {
                   aria-pressed={avatarVariant === variant}
                   onClick={() => selectAvatar(variant)}
                 >
-                  <CharacterAvatar kind={language} variant={variant} size={40} />{" "}
-                  {`${avatarVariant === variant ? "✓ " : ""}${variant === "female" ? "Female" : variant === "male" ? "Male" : "Other"}`}
+                  <CharacterAvatar kind={language} variant={variant} size={40} />{' '}
+                  {`${avatarVariant === variant ? '✓ ' : ''}${variant === 'female' ? 'Female' : variant === 'male' ? 'Male' : 'Other'}`}
                 </button>
               ))}
             </div>
             <div className="stack">
               <button type="submit" className="btn btn--primary" disabled={!name.trim()}>
-                {activeRoomCode ? "Save name" : "Save profile"}
+                {activeRoomCode ? 'Save name' : 'Save profile'}
               </button>
             </div>
             {saveStatus && (
               <p className="meta" role="status">
-                {saveStatus}{" "}
-                {saveStatus.includes("device only") && (
+                {saveStatus}{' '}
+                {saveStatus.includes('device only') && (
                   <button type="button" className="linkbtn" onClick={(e) => void saveName(e)}>
                     Retry
                   </button>
@@ -405,9 +454,18 @@ export default function AccountPage() {
         </div>
       )}
 
-      {view === "voice" && (
-        <div className="step">
-          <button type="button" className="linkbtn" onClick={() => { stopPreview(); go("overview"); }}>‹ Profile</button>
+      {view === 'voice' && (
+        <div className={`step${back ? ' step--back' : ''}`}>
+          <button
+            type="button"
+            className="linkbtn"
+            onClick={() => {
+              stopPreview();
+              go('overview', true);
+            }}
+          >
+            ‹ Profile
+          </button>
           <h1>Voice &amp; recap</h1>
           <section aria-label="My translated voice">
             <h2>My translated voice</h2>
@@ -418,56 +476,63 @@ export default function AccountPage() {
               <button
                 type="button"
                 className="seg__opt"
-                aria-pressed={voicePreset === "male"}
-                onClick={() => void selectVoice("male")}
+                aria-pressed={voicePreset === 'male'}
+                onClick={() => void selectVoice('male')}
               >
-                {voicePreset === "male" ? "✓ Male voice" : "Male voice"}
+                {voicePreset === 'male' ? '✓ Male voice' : 'Male voice'}
               </button>
               <button
                 type="button"
                 className="seg__opt"
-                aria-pressed={voicePreset === "female"}
-                disabled={language === "pa"}
-                onClick={() => void selectVoice("female")}
+                aria-pressed={voicePreset === 'female'}
+                disabled={language === 'pa'}
+                onClick={() => void selectVoice('female')}
               >
-                {voicePreset === "female" ? "✓ Female voice" : "Female voice"}
+                {voicePreset === 'female' ? '✓ Female voice' : 'Female voice'}
               </button>
             </div>
-            {language === "pa" && (
+            {language === 'pa' && (
               <p className="meta">Punjabi uses the default voice when Female is unavailable.</p>
             )}
             <div className="stack">
               <button type="button" className="btn" onClick={() => void previewVoice()}>
-                <VolumeIcon width={16} height={16} /> {voiceBusy ? "Stop" : "Preview voice"}
+                <VolumeIcon width={16} height={16} /> {voiceBusy ? 'Stop' : 'Preview voice'}
               </button>
             </div>
-            {voiceStatus && <p className="meta" role="status">{voiceStatus}</p>}
+            {voiceStatus && (
+              <p className="meta" role="status">
+                {voiceStatus}
+              </p>
+            )}
           </section>
           <section aria-label="Recap language" style={{ marginTop: 24 }}>
             <h2>Recap language</h2>
-            {language === "en" ? (
-              <p className="meta" style={{ marginTop: 0 }}>Recaps are in English.</p>
+            {language === 'en' ? (
+              <p className="meta" style={{ marginTop: 0 }}>
+                Recaps are in English.
+              </p>
             ) : (
               <>
                 <p className="meta" style={{ marginTop: 0 }}>
-                  This changes your written recap. You&rsquo;ll still hear messages in {LANGUAGE_NAMES[language]}.
+                  This changes your written recap. You&rsquo;ll still hear messages in{' '}
+                  {LANGUAGE_NAMES[language]}.
                 </p>
                 <div className="seg" role="group" aria-label="Recap language">
                   <button
                     type="button"
                     className="seg__opt"
-                    aria-pressed={recapLanguage === "en"}
-                    onClick={() => selectRecap("en")}
+                    aria-pressed={recapLanguage === 'en'}
+                    onClick={() => selectRecap('en')}
                   >
-                    {recapLanguage === "en" ? "✓ English" : "English"}
+                    {recapLanguage === 'en' ? '✓ English' : 'English'}
                   </button>
                   <button
                     type="button"
                     className="seg__opt"
-                    aria-pressed={recapLanguage === "self"}
-                    onClick={() => selectRecap("self")}
+                    aria-pressed={recapLanguage === 'self'}
+                    onClick={() => selectRecap('self')}
                   >
-                    {recapLanguage === "self" ? "✓ My language" : "My language"}
+                    {recapLanguage === 'self' ? '✓ My language' : 'My language'}
                   </button>
                 </div>
               </>
@@ -476,20 +541,30 @@ export default function AccountPage() {
         </div>
       )}
 
-      {view === "sound" && (
-        <div className="step">
-          <button type="button" className="linkbtn" onClick={() => go("overview")}>‹ Profile</button>
+      {view === 'sound' && (
+        <div className={`step${back ? ' step--back' : ''}`}>
+          <button type="button" className="linkbtn" onClick={() => go('overview', true)}>
+            ‹ Profile
+          </button>
           <h1>Sound &amp; microphone</h1>
           <p className="meta">Test this device before speaking.</p>
           <div className="stack">
-            <button type="button" className="btn" onClick={() => speak(GREETINGS[language], language)}>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => speak(GREETINGS[language], language)}
+            >
               <VolumeIcon width={16} height={16} /> Enable &amp; test sound
             </button>
             <button type="button" className="btn" onClick={() => void testMic()}>
               <MicIcon width={16} height={16} /> Test microphone
             </button>
           </div>
-          {micStatus && <p className="meta" role="status">{micStatus}</p>}
+          {micStatus && (
+            <p className="meta" role="status">
+              {micStatus}
+            </p>
+          )}
         </div>
       )}
 

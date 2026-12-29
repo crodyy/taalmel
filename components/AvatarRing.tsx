@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { LANGUAGES, type Language } from '@/lib/types';
 import { CharacterAvatar } from '@/components/Icons';
 import { shortGreeting } from '@/lib/greetings';
@@ -15,6 +15,17 @@ const ROTATE: Language[] = ['hi', 'ta', 'bn'];
 export default function AvatarRing({ selected }: { selected: Language | null }) {
   const [slot, setSlot] = useState(0);
   const [fading, setFading] = useState(false);
+  const prevSelected = useRef<Language | null>(null);
+
+  useEffect(() => {
+    if (selected && selected !== prevSelected.current) {
+      prevSelected.current = selected;
+      // Selection crossfades the greeting in a fixed box.
+      setFading(true);
+      const timer = window.setTimeout(() => setFading(false), 140);
+      return () => window.clearTimeout(timer);
+    }
+  }, [selected]);
 
   useEffect(() => {
     if (selected) return;
@@ -33,7 +44,10 @@ export default function AvatarRing({ selected }: { selected: Language | null }) 
 
   return (
     <div className="avatar-ring welcome-in" aria-hidden="true">
-      <div className={`avatar-ring__greet${fading ? ' is-fading' : ''}`} lang={selected ?? ROTATE[slot]}>
+      <div
+        className={`avatar-ring__greet${fading ? ' is-fading' : ''}`}
+        lang={selected ?? ROTATE[slot]}
+      >
         {greeting}
       </div>
       {LANGUAGES.map((l, i) => (

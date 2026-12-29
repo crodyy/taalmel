@@ -50,10 +50,15 @@ export default function LanguagePicker({
   }, [open, onClose]);
 
   return (
-    <dialog ref={dialogRef} className="langsheet" aria-label={title} onClick={(e) => {
-      // Scrim tap closes.
-      if (e.target === dialogRef.current) onClose();
-    }}>
+    <dialog
+      ref={dialogRef}
+      className="langsheet"
+      aria-label={title}
+      onClick={(e) => {
+        // Scrim tap closes.
+        if (e.target === dialogRef.current) onClose();
+      }}
+    >
       <div className="langsheet__head">
         <h2>{title}</h2>
         <button type="button" className="btn btn--small" onClick={onClose} data-autofocus>
@@ -79,7 +84,10 @@ export default function LanguagePicker({
                 <CharacterAvatar kind={l.value} size={40} variant="other" />
                 <span className="langrow__label">
                   <strong lang={l.value}>{script ?? l.value}</strong>
-                  <span>{name ?? LANGUAGE_NAMES[l.value]}{l.value === 'en' ? '' : ` · ${LANGUAGE_NAMES[l.value]}`}</span>
+                  <span>
+                    {name ?? LANGUAGE_NAMES[l.value]}
+                    {l.value === 'en' ? '' : ` · ${LANGUAGE_NAMES[l.value]}`}
+                  </span>
                 </span>
                 <span className="langrow__check" aria-hidden="true">
                   {checked ? '✓' : ''}

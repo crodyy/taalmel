@@ -1,31 +1,40 @@
-"use client";
+'use client';
 
-import { useEffect, useRef, useState } from "react";
-import type { Language, Member, Message } from "@/lib/types";
-import { LANGUAGE_NAMES } from "@/lib/types";
-import { CharacterAvatar, PlayIcon, type AvatarVariant } from "@/components/Icons";
+import { useEffect, useRef, useState } from 'react';
+import type { Language, Member, Message } from '@/lib/types';
+import { LANGUAGE_NAMES } from '@/lib/types';
+import { CharacterAvatar, PlayIcon, type AvatarVariant } from '@/components/Icons';
 
 const LOCALES: Record<string, string> = {
-  hi: "hi-IN", bn: "bn-IN", ta: "ta-IN", te: "te-IN", mr: "mr-IN", gu: "gu-IN",
-  kn: "kn-IN", ml: "ml-IN", pa: "pa-IN", or: "or-IN", en: "en-IN",
+  hi: 'hi-IN',
+  bn: 'bn-IN',
+  ta: 'ta-IN',
+  te: 'te-IN',
+  mr: 'mr-IN',
+  gu: 'gu-IN',
+  kn: 'kn-IN',
+  ml: 'ml-IN',
+  pa: 'pa-IN',
+  or: 'or-IN',
+  en: 'en-IN',
 };
 
 export function renditionStatusLabel(status: string): string {
   switch (status) {
-    case "pending":
-      return "Sending…";
-    case "transcribing":
-    case "translating":
-      return "Translating…";
-    case "synthesizing":
-      return "Creating audio…";
-    case "ready":
-    case "sent":
-      return "Ready";
-    case "text_ready":
-      return "Original text";
-    case "failed":
-      return "Failed";
+    case 'pending':
+      return 'Sending…';
+    case 'transcribing':
+    case 'translating':
+      return 'Translating…';
+    case 'synthesizing':
+      return 'Creating audio…';
+    case 'ready':
+    case 'sent':
+      return 'Ready';
+    case 'text_ready':
+      return 'Original text';
+    case 'failed':
+      return 'Failed';
     default:
       return status;
   }
@@ -33,10 +42,10 @@ export function renditionStatusLabel(status: string): string {
 
 /** Explicitly labeled local read-aloud; never a substitute for failed audio. */
 export function speak(text: string, language: string) {
-  if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
   window.speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
-  u.lang = LOCALES[language] ?? "en-IN";
+  u.lang = LOCALES[language] ?? 'en-IN';
   const voice = window.speechSynthesis.getVoices().find((v) => v.lang.startsWith(language));
   if (voice) u.voice = voice;
   window.speechSynthesis.speak(u);
@@ -47,7 +56,7 @@ interface Props {
   members: Member[];
   me: Member;
   onCreateTask?: (message: Message) => void;
-  resolveAudioUrl?: (message: Message, kind: "original" | Language) => Promise<string>;
+  resolveAudioUrl?: (message: Message, kind: 'original' | Language) => Promise<string>;
   /** Autoplay (playback queue) is currently playing this message. */
   isPlaying?: boolean;
   /** Label shown while `isPlaying` (e.g. "Playing in Hindi"). */
@@ -62,8 +71,20 @@ interface Props {
   live?: boolean;
 }
 
-export default function MessageItem({ message, members, me, onCreateTask, resolveAudioUrl, isPlaying, playingLabel, onManualPlayStart, onManualPlayEnd, meAvatarVariant, live }: Props) {
-  const [manual, setManual] = useState<"mine" | "original" | "aloud" | null>(null);
+export default function MessageItem({
+  message,
+  members,
+  me,
+  onCreateTask,
+  resolveAudioUrl,
+  isPlaying,
+  playingLabel,
+  onManualPlayStart,
+  onManualPlayEnd,
+  meAvatarVariant,
+  live,
+}: Props) {
+  const [manual, setManual] = useState<'mine' | 'original' | 'aloud' | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const urlRef = useRef<string | null>(null);
   const sender = members.find((m) => m.id === message.senderId);
@@ -77,11 +98,12 @@ export default function MessageItem({ message, members, me, onCreateTask, resolv
   const chipStatus = mine?.status ?? message.status;
   const chipLabel = renditionStatusLabel(chipStatus);
   const chipClass =
-    chipStatus === "ready" || chipStatus === "sent" || chipStatus === "text_ready"
-      ? "chip--sent"
+    chipStatus === 'ready' || chipStatus === 'sent' || chipStatus === 'text_ready'
+      ? 'chip--sent'
       : `chip--${chipStatus}`;
 
-  const canReplay = !!mine && mine.audioReady && (mine.status === "ready" || mine.status === undefined);
+  const canReplay =
+    !!mine && mine.audioReady && (mine.status === 'ready' || mine.status === undefined);
   const canPlayOriginal = !!message.hasAudio;
 
   const stopManual = () => {
@@ -95,12 +117,15 @@ export default function MessageItem({ message, members, me, onCreateTask, resolv
     onManualPlayEnd?.();
   };
 
-  useEffect(() => () => {
-    audioRef.current?.pause();
-    if (urlRef.current) URL.revokeObjectURL(urlRef.current);
-  }, []);
+  useEffect(
+    () => () => {
+      audioRef.current?.pause();
+      if (urlRef.current) URL.revokeObjectURL(urlRef.current);
+    },
+    [],
+  );
 
-  const playUrl = async (which: "mine" | "original", url: string) => {
+  const playUrl = async (which: 'mine' | 'original', url: string) => {
     onManualPlayStart?.();
     setManual(which);
     const audio = new Audio(url);
@@ -134,19 +159,19 @@ export default function MessageItem({ message, members, me, onCreateTask, resolv
     }
   };
 
-  const play = async (which: "mine" | "original" | "aloud") => {
+  const play = async (which: 'mine' | 'original' | 'aloud') => {
     if (manual !== null || isPlaying) {
       if (manual !== null) stopManual();
       return;
     }
-    if (which === "aloud") {
+    if (which === 'aloud') {
       onManualPlayStart?.();
-      setManual("aloud");
+      setManual('aloud');
       speak(primaryText, primaryLanguage);
       // Speech synthesis has no reliable completion here; clear on next tap or unmount.
       window.setTimeout(() => {
         setManual((current) => {
-          if (current === "aloud") {
+          if (current === 'aloud') {
             onManualPlayEnd?.();
             return null;
           }
@@ -157,10 +182,10 @@ export default function MessageItem({ message, members, me, onCreateTask, resolv
     }
     if (!resolveAudioUrl) return;
     try {
-      if (which === "original" && canPlayOriginal) {
-        await playUrl("original", await resolveAudioUrl(message, "original"));
-      } else if (which === "mine" && mine) {
-        await playUrl("mine", await resolveAudioUrl(message, mine.language));
+      if (which === 'original' && canPlayOriginal) {
+        await playUrl('original', await resolveAudioUrl(message, 'original'));
+      } else if (which === 'mine' && mine) {
+        await playUrl('mine', await resolveAudioUrl(message, mine.language));
       }
     } catch {
       // Failed fetch: clear state; the failure notice stays on the message.
@@ -173,30 +198,36 @@ export default function MessageItem({ message, members, me, onCreateTask, resolv
     <div className={`message-row${live ? ' message-row--live' : ''}`}>
       <CharacterAvatar
         kind={sender?.language ?? message.sourceLanguage}
-        variant={message.senderId === me.id ? (meAvatarVariant ?? "other") : "other"}
+        variant={message.senderId === me.id ? (meAvatarVariant ?? 'other') : 'other'}
         size={46}
       />
-      <article className={`message ${own ? "message--own" : ""}`}>
+      <article className={`message ${own ? 'message--own' : ''}`}>
         <header className="message__head">
           <span className="muted">
-            {sender?.name ?? "Unknown"}, spoke {LANGUAGE_NAMES[message.sourceLanguage]}
-            {message.duration !== undefined ? ` · ${message.duration}s voice` : ""}
+            {sender?.name ?? 'Unknown'}, spoke {LANGUAGE_NAMES[message.sourceLanguage]}
+            {message.duration !== undefined ? ` · ${message.duration}s voice` : ''}
           </span>
           <time className="muted">
-            {new Date(message.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+            {new Date(message.createdAt).toLocaleTimeString([], {
+              hour: '2-digit',
+              minute: '2-digit',
+            })}
           </time>
           <span className={`chip ${chipClass}`}>{chipLabel}</span>
         </header>
 
-        {(message.status === "pending" || message.status === "transcribing") && !message.sourceText ? (
+        {(message.status === 'pending' || message.status === 'transcribing') &&
+        !message.sourceText ? (
           <p className="message__text">Listening and translating…</p>
         ) : (
           <>
-            <p className="message__text" lang={primaryLanguage}>{primaryText}</p>
+            <p className="message__text" lang={primaryLanguage}>
+              {primaryText}
+            </p>
             {mine && (
               <p className="message__original muted">
                 {LANGUAGE_NAMES[primaryLanguage]}
-                {mine.status === "text_ready" ? " · original text" : ""}
+                {mine.status === 'text_ready' ? ' · original text' : ''}
               </p>
             )}
             {showSourceLine && (
@@ -210,8 +241,11 @@ export default function MessageItem({ message, members, me, onCreateTask, resolv
         {own && message.renditionStatuses && message.renditionStatuses.length > 0 && (
           <p className="message__original muted">
             {message.renditionStatuses
-              .map((s) => `${LANGUAGE_NAMES[s.language] ?? s.language}: ${renditionStatusLabel(s.status)}`)
-              .join(" · ")}
+              .map(
+                (s) =>
+                  `${LANGUAGE_NAMES[s.language] ?? s.language}: ${renditionStatusLabel(s.status)}`,
+              )
+              .join(' · ')}
           </p>
         )}
 
@@ -220,36 +254,60 @@ export default function MessageItem({ message, members, me, onCreateTask, resolv
             <button
               type="button"
               className="linkbtn icontext"
-              onClick={() => void play("mine")}
+              onClick={() => void play('mine')}
               disabled={isPlaying}
-              aria-pressed={manual === "mine" || !!isPlaying}
-              style={{ minHeight: 44, ...(isPlaying ? { color: "var(--accent)", fontWeight: 700 } : {}) }}
+              aria-pressed={manual === 'mine' || !!isPlaying}
+              style={{
+                minHeight: 44,
+                ...(isPlaying ? { color: 'var(--accent)', fontWeight: 700 } : {}),
+              }}
             >
-              <PlayIcon width={13} height={13} /> {manual === "mine" ? "Playing… tap to stop" : isPlaying ? (playingLabel ?? "Playing…") : "Replay"}
+              <PlayIcon width={13} height={13} />{' '}
+              {manual === 'mine'
+                ? 'Playing… tap to stop'
+                : isPlaying
+                  ? (playingLabel ?? 'Playing…')
+                  : 'Replay'}
             </button>
           ) : (
-            (message.status === "ready" || message.status === "sent") && (
+            (message.status === 'ready' || message.status === 'sent') && (
               <button
                 type="button"
                 className="linkbtn icontext"
-                onClick={() => void play("aloud")}
+                onClick={() => void play('aloud')}
                 disabled={isPlaying}
                 style={{ minHeight: 44 }}
               >
-                <PlayIcon width={13} height={13} /> {manual === "aloud" ? "Reading aloud… tap to stop" : "Read aloud"}
+                <PlayIcon width={13} height={13} />{' '}
+                {manual === 'aloud' ? 'Reading aloud… tap to stop' : 'Read aloud'}
               </button>
             )
           )}
           {canPlayOriginal && (
-            <button type="button" className="linkbtn icontext" onClick={() => void play("original")} disabled={isPlaying} style={{ minHeight: 44 }} aria-label="Play original">
-              <PlayIcon width={13} height={13} /> {manual === "original" ? "Playing… tap to stop" : "Play original"}
+            <button
+              type="button"
+              className="linkbtn icontext"
+              onClick={() => void play('original')}
+              disabled={isPlaying}
+              style={{ minHeight: 44 }}
+              aria-label="Play original"
+            >
+              <PlayIcon width={13} height={13} />{' '}
+              {manual === 'original' ? 'Playing… tap to stop' : 'Play original'}
             </button>
           )}
-          {own && !message.taskId && (message.status === "sent" || message.status === "ready") && onCreateTask && (
-            <button type="button" className="btn btn--small btn--ghost" onClick={() => onCreateTask(message)}>
-              + Create request
-            </button>
-          )}
+          {own &&
+            !message.taskId &&
+            (message.status === 'sent' || message.status === 'ready') &&
+            onCreateTask && (
+              <button
+                type="button"
+                className="btn btn--small btn--ghost"
+                onClick={() => onCreateTask(message)}
+              >
+                + Create request
+              </button>
+            )}
         </div>
       </article>
     </div>

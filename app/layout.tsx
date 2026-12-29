@@ -1,7 +1,7 @@
-import type { ReactNode } from "react";
-import { Poppins } from "next/font/google";
-import "./globals.css";
-import AppNav from "@/components/AppNav";
+import type { ReactNode } from 'react';
+import { Poppins } from 'next/font/google';
+import './globals.css';
+import AppNav from '@/components/AppNav';
 
 /**
  * Typeface: Poppins — the closest free match to Google Sans (geometric,
@@ -10,26 +10,26 @@ import AppNav from "@/components/AppNav";
  * Indic scripts fall back per-glyph to the system font stack.
  */
 const sans = Poppins({
-  subsets: ["latin"],
-  display: "swap",
-  variable: "--font-sans",
-  weight: ["400", "500", "600", "700"],
+  subsets: ['latin'],
+  display: 'swap',
+  variable: '--font-sans',
+  weight: ['400', '500', '600', '700'],
 });
 const display = Poppins({
-  subsets: ["latin"],
-  display: "swap",
-  variable: "--font-display",
-  weight: ["600", "700"],
+  subsets: ['latin'],
+  display: 'swap',
+  variable: '--font-display',
+  weight: ['600', '700'],
 });
 
 export const metadata = {
-  title: "Taalmel — multilingual push-to-talk for event crews",
+  title: 'Taalmel — multilingual push-to-talk for event crews',
 };
 
 export const viewport = {
-  width: "device-width",
+  width: 'device-width',
   initialScale: 1,
-  viewportFit: "cover",
+  viewportFit: 'cover',
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

@@ -74,7 +74,11 @@ export async function pingHealth(timeoutMs = 8000): Promise<void> {
     }
   } catch (error) {
     if (error instanceof ApiError) throw error;
-    throw new ApiError(0, 'NETWORK_ERROR', 'Unable to reach the server. Check your connection and try again.');
+    throw new ApiError(
+      0,
+      'NETWORK_ERROR',
+      'Unable to reach the server. Check your connection and try again.',
+    );
   } finally {
     window.clearTimeout(timer);
   }
@@ -254,13 +258,20 @@ async function sendAndParseError(response: Response): Promise<void> {
 export async function sendRoomMessage(
   code: string,
   token: string,
-  input: { clientId: string; text?: string; audio?: Blob; durationSeconds?: number; turnToken?: number },
+  input: {
+    clientId: string;
+    text?: string;
+    audio?: Blob;
+    durationSeconds?: number;
+    turnToken?: number;
+  },
 ): Promise<RoomState> {
   const form = new FormData();
   form.set('clientId', input.clientId);
   if (input.turnToken !== undefined) form.set('turnToken', String(input.turnToken));
   if (input.text !== undefined) form.set('text', input.text);
-  if (input.durationSeconds !== undefined) form.set('durationSeconds', String(input.durationSeconds));
+  if (input.durationSeconds !== undefined)
+    form.set('durationSeconds', String(input.durationSeconds));
   if (input.audio !== undefined) {
     form.set('file', input.audio, 'recording.webm');
   }
@@ -273,7 +284,11 @@ export async function sendRoomMessage(
       body: form,
     });
   } catch {
-    throw new ApiError(0, 'NETWORK_ERROR', 'Unable to reach the server. Check your connection and try again.');
+    throw new ApiError(
+      0,
+      'NETWORK_ERROR',
+      'Unable to reach the server. Check your connection and try again.',
+    );
   }
   if (!response.ok) {
     await sendAndParseError(response);
@@ -377,7 +392,11 @@ export async function fetchAudioBlob(
       credentials: 'include',
     });
   } catch {
-    throw new ApiError(0, 'NETWORK_ERROR', 'Unable to reach the server. Check your connection and try again.');
+    throw new ApiError(
+      0,
+      'NETWORK_ERROR',
+      'Unable to reach the server. Check your connection and try again.',
+    );
   }
   await sendAndParseError(response);
   return response.blob();
@@ -397,7 +416,11 @@ export async function previewVoiceAudio(
       body: JSON.stringify({ language, voicePreset }),
     });
   } catch {
-    throw new ApiError(0, 'NETWORK_ERROR', 'Unable to reach the server. Check your connection and try again.');
+    throw new ApiError(
+      0,
+      'NETWORK_ERROR',
+      'Unable to reach the server. Check your connection and try again.',
+    );
   }
   await sendAndParseError(response);
   return response.blob();

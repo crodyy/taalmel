@@ -3,7 +3,14 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import type { Language, Member } from '@/lib/types';
-import { loadProfile, loadSession, loadVoicePreset, rememberRoom, saveProfile, uid } from '@/lib/profile';
+import {
+  loadProfile,
+  loadSession,
+  loadVoicePreset,
+  rememberRoom,
+  saveProfile,
+  uid,
+} from '@/lib/profile';
 import { transport } from '@/lib/transport';
 import { apiErrorMessage, fetchGuestSessionMe, pingHealth, type RoomPreview } from '@/lib/api';
 import { extractRoomCode, roomUrl } from '@/lib/room-resolve';
@@ -121,7 +128,8 @@ function JoinInner() {
   const enter = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canSubmit || !language) {
-      if (!extractRoomCode(rawCode)) setError('Enter a six-character code or paste your invite link.');
+      if (!extractRoomCode(rawCode))
+        setError('Enter a six-character code or paste your invite link.');
       return;
     }
     if (switchFrom && !confirmSwitch) {
@@ -171,7 +179,11 @@ function JoinInner() {
         <div className="entry__head">
           <h1>Join {roomName}</h1>
           <p className="entry__sub">
-            You&rsquo;re already in this room{pickerLabel(lockedLanguage) !== 'Select a language' ? `, listening in ${pickerLabel(lockedLanguage)}` : ''}.
+            You&rsquo;re already in this room
+            {pickerLabel(lockedLanguage) !== 'Select a language'
+              ? `, listening in ${pickerLabel(lockedLanguage)}`
+              : ''}
+            .
           </p>
         </div>
         <div className="stack">
@@ -194,17 +206,21 @@ function JoinInner() {
         <section className="card" role="status">
           <h2>Waking up the server</h2>
           <p className="meta" style={{ marginTop: 0 }}>
-            Taalmel uses Render&rsquo;s free hosting, so the server goes to sleep when it&rsquo;s idle.
-            Waking it up can take about a minute. Your entries stay here.
+            Taalmel uses Render&rsquo;s free hosting, so the server goes to sleep when it&rsquo;s
+            idle. Waking it up can take about a minute. Your entries stay here.
           </p>
           {health === 'failed' && (
             <div className="stack">
-              <button type="button" className="btn" onClick={() => {
-                startAt.current = Date.now();
-                setHealth('pending');
-                setSlow(false);
-                void checkHealth();
-              }}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  startAt.current = Date.now();
+                  setHealth('pending');
+                  setSlow(false);
+                  void checkHealth();
+                }}
+              >
                 Retry connection
               </button>
             </div>
@@ -223,13 +239,18 @@ function JoinInner() {
             <button type="button" className="picker-btn" onClick={() => setPickerOpen(true)}>
               {language && <CharacterAvatar kind={language} size={32} variant="other" />}
               <span lang={language ?? undefined}>{pickerLabel(language)}</span>
-              <span className="picker-btn__chev" aria-hidden="true">▾</span>
+              <span className="picker-btn__chev" aria-hidden="true">
+                ▾
+              </span>
             </button>
             <button
               type="button"
               className="btn btn--primary"
               disabled={language === null}
-              onClick={() => { setBackTo(false); setStep('confirm'); }}
+              onClick={() => {
+                setBackTo(false);
+                setStep('confirm');
+              }}
             >
               Continue
             </button>
@@ -239,7 +260,14 @@ function JoinInner() {
 
       {step === 'confirm' && (
         <form onSubmit={(e) => void enter(e)} className={`step${backTo ? ' step--back' : ''}`}>
-          <button type="button" className="linkbtn" onClick={() => { setBackTo(true); setStep('language'); }}>
+          <button
+            type="button"
+            className="linkbtn"
+            onClick={() => {
+              setBackTo(true);
+              setStep('language');
+            }}
+          >
             ‹ Back
           </button>
           <div className="entry__head">
@@ -248,7 +276,9 @@ function JoinInner() {
               Code <strong>{code || '—'}</strong>
               {previewOk && memberCount !== null
                 ? ` · ${memberCount} ${memberCount === 1 ? 'member' : 'members'} in the room`
-                : previewError ? ` · ${previewError}` : ' · loading invite…'}
+                : previewError
+                  ? ` · ${previewError}`
+                  : ' · loading invite…'}
             </p>
           </div>
           <div className="card">
@@ -266,9 +296,13 @@ function JoinInner() {
             <button type="button" className="picker-btn" onClick={() => setPickerOpen(true)}>
               {language && <CharacterAvatar kind={language} size={32} variant="other" />}
               <span lang={language ?? undefined}>{pickerLabel(language)}</span>
-              <span className="picker-btn__chev" aria-hidden="true">▾</span>
+              <span className="picker-btn__chev" aria-hidden="true">
+                ▾
+              </span>
             </button>
-            <p className="meta">Your listening language stays the same until you leave this room.</p>
+            <p className="meta">
+              Your listening language stays the same until you leave this room.
+            </p>
             {switchFrom && !confirmSwitch && (
               <p className="meta" role="note">
                 Joining {roomName} will leave your current room ({switchFrom}) on this browser.
@@ -277,7 +311,12 @@ function JoinInner() {
             <div className="stack">
               {switchFrom && !confirmSwitch ? (
                 <>
-                  <button type="button" className="btn btn--primary" disabled={!canSubmit} onClick={() => setConfirmSwitch(true)}>
+                  <button
+                    type="button"
+                    className="btn btn--primary"
+                    disabled={!canSubmit}
+                    onClick={() => setConfirmSwitch(true)}
+                  >
                     Switch rooms
                   </button>
                   {switchFrom && (

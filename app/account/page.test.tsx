@@ -124,10 +124,12 @@ describe('Account voice save', () => {
 
   it('claims a room save only after updateMember succeeds, with the preset', async () => {
     mocks.load.mockResolvedValue({ members: [selfMember] });
-    mocks.updateMember.mockImplementation(async (_code: string, member: { voicePreset?: string }) => ({
-      ...selfMember,
-      voicePreset: member.voicePreset ?? null,
-    }));
+    mocks.updateMember.mockImplementation(
+      async (_code: string, member: { voicePreset?: string }) => ({
+        ...selfMember,
+        voicePreset: member.voicePreset ?? null,
+      }),
+    );
     await renderPage();
     await openVoice();
 
