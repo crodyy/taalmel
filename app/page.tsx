@@ -31,6 +31,7 @@ export default function LobbyPage() {
   const [gaveUp, setGaveUp] = useState(false);
   const [activeName, setActiveName] = useState('');
   const [activeRoom, setActiveRoom] = useState<string | null>(null);
+  const [recentRooms, setRecentRooms] = useState<{ code: string; name: string }[]>([]);
   const [preview, setPreview] = useState<RoomPreview | null>(null);
   const [previewState, setPreviewState] = useState<'idle' | 'checking' | 'bad'>('idle');
   const pingRun = useRef(0);
@@ -75,6 +76,7 @@ export default function LobbyPage() {
       return;
     }
     setProfileLang(LANGUAGE_NAMES[profile.language]);
+    setRecentRooms(loadRecentRooms());
     setReady(true);
     startAt.current = Date.now();
     void checkHealth();
@@ -309,6 +311,21 @@ export default function LobbyPage() {
             <strong>{activeName || 'Open room'}</strong>
             <span>{activeRoom}</span>
           </a>
+        </section>
+      )}
+      {recentRooms.length > 0 && (
+        <section className="recent-rooms" aria-label="Recent rooms">
+          <h2>Recent rooms</h2>
+          <ul className="roomlist">
+            {recentRooms.map((room) => (
+              <li key={room.code}>
+                <a href={roomUrl(room.code)}>
+                  <strong>{room.name}</strong>
+                  <span>{room.code}</span>
+                </a>
+              </li>
+            ))}
+          </ul>
         </section>
       )}
     </div>

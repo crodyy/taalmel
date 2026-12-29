@@ -16,7 +16,11 @@ import {
   selectRecentMessages,
   selectRelevantTasks,
 } from '../summaries/service.js';
-import type { RoomSummaryResponse, SummaryInvalidInfo } from '../summaries/types.js';
+import type {
+  BilingualSummaryResponse,
+  RoomSummaryResponse,
+  SummaryInvalidInfo,
+} from '../summaries/types.js';
 import {
   generateRoomCode,
   generateSessionToken,
@@ -1157,12 +1161,15 @@ export class RoomService {
   async summarize(
     code: string,
     token: string | null,
+    // Accepted for client compatibility; a single request now always
+    // returns the canonical English summary plus the viewer's translation.
     recapLanguage?: 'en' | 'self',
-  ): Promise<RoomSummaryResponse> {
+  ): Promise<BilingualSummaryResponse> {
+    void recapLanguage;
     const room = await this.requireRoom(code);
     const member = await this.requireSession(room, token);
     const windowMinutes = SUMMARY_WINDOW_MINUTES;
-    const targetLanguage = recapLanguage === 'en' ? 'en' : member.language;
+    const targetLanguage = member.language;
     const nowMs = this.now();
 
     const [messages, tasks, members] = await Promise.all([
@@ -1196,13 +1203,46 @@ export class RoomService {
       );
     };
 
-    // Empty room: deterministic localized template, no provider calls.
+    const bilingual = (
+      english: RoomSummaryResponse,
+      native: RoomSummaryResponse | null,
+    ): BilingualSummaryResponse => ({
+      english: this.filterSummaryForViewer(english, member, messages),
+      native: native === null ? null : this.filterSummaryForViewer(native, member, messages),
+    });
+
+    // Empty room: deterministic localized templates, no provider calls.
+    // Both variants are stored off the same fingerprint (the native text is
+    // the template translation of the canonical English template).
     if (selectedMessages.length === 0 && relevantTasks.length === 0) {
-      const cached = await this.store.findSummary(room.id, targetLanguage, windowMinutes);
-      if (cached !== null && cached.fingerprint === fingerprint) {
-        return this.filterSummaryForViewer(this.toSummaryResponse(cached, true), member, messages);
+      const cachedEnglish = await this.store.findSummary(room.id, 'en', windowMinutes);
+      let english: RoomSummaryResponse;
+      if (cachedEnglish !== null && cachedEnglish.fingerprint === fingerprint) {
+        english = this.toSummaryResponse(cachedEnglish, true);
+      } else {
+        const stored = await this.store.upsertSummary({
+          roomId: room.id,
+          language: 'en',
+          windowMinutes,
+          fingerprint,
+          summaryText: emptyActivityText('en', windowMinutes),
+          sourceMessageIds: [],
+          sourceMessageCount: 0,
+        });
+        english = this.toSummaryResponse(stored, false);
       }
-      const stored = await this.store.upsertSummary({
+      if (targetLanguage === 'en') {
+        return bilingual(english, null);
+      }
+      const cachedNative = await this.store.findSummary(room.id, targetLanguage, windowMinutes);
+      if (
+        cachedNative !== null &&
+        cachedNative.fingerprint === fingerprint &&
+        cachedNative.id !== english.summaryId
+      ) {
+        return bilingual(english, this.toSummaryResponse(cachedNative, true));
+      }
+      const storedNative = await this.store.upsertSummary({
         roomId: room.id,
         language: targetLanguage,
         windowMinutes,
@@ -1211,7 +1251,7 @@ export class RoomService {
         sourceMessageIds: [],
         sourceMessageCount: 0,
       });
-      return this.filterSummaryForViewer(this.toSummaryResponse(stored, false), member, messages);
+      return bilingual(english, this.toSummaryResponse(storedNative, false));
     }
 
     // Canonical English recap: generated once per fingerprint, then shared.
@@ -1243,25 +1283,20 @@ export class RoomService {
       canonicalCached = false;
     }
 
+    const english = this.toSummaryResponse(canonical, canonicalCached);
     if (targetLanguage === 'en') {
-      return this.filterSummaryForViewer(
-        this.toSummaryResponse(canonical, canonicalCached),
-        member,
-        messages,
-      );
+      return bilingual(english, null);
     }
 
+    // Translate the exact canonical English text (never an independent
+    // second generation); cached off the same fingerprint afterwards.
     const cachedTranslation = await this.store.findSummary(room.id, targetLanguage, windowMinutes);
     if (
       cachedTranslation !== null &&
       cachedTranslation.fingerprint === fingerprint &&
       cachedTranslation.id !== canonical.id
     ) {
-      return this.filterSummaryForViewer(
-        this.toSummaryResponse(cachedTranslation, true),
-        member,
-        messages,
-      );
+      return bilingual(english, this.toSummaryResponse(cachedTranslation, true));
     }
 
     try {
@@ -1276,15 +1311,11 @@ export class RoomService {
         sourceMessageIds: canonical.sourceMessageIds,
         sourceMessageCount: canonical.sourceMessageCount,
       });
-      return this.filterSummaryForViewer(this.toSummaryResponse(stored, false), member, messages);
+      return bilingual(english, this.toSummaryResponse(stored, false));
     } catch {
-      // Translation unavailable: the English recap stays readable. The failed
-      // translation is not cached, so a later request can retry it.
-      return this.filterSummaryForViewer(
-        this.toSummaryResponse(canonical, canonicalCached),
-        member,
-        messages,
-      );
+      // Translation unavailable: the English recap stays available and the
+      // native variant is retried on the next request (nothing cached).
+      return bilingual(english, null);
     }
   }
 
@@ -1325,7 +1356,10 @@ export class RoomService {
       throw new AppError(404, 'SUMMARY_NOT_FOUND', 'Summary not found');
     }
 
-    if (summary.language !== member.language) {
+    // The canonical English summary is shared by every room member; a
+    // native-language summary is only accessible to members listening in
+    // that language. Room membership was already verified above.
+    if (summary.language !== 'en' && summary.language !== member.language) {
       throw new AppError(
         403,
         'SUMMARY_LANGUAGE_MISMATCH',

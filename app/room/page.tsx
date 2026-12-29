@@ -3,15 +3,19 @@
 import { Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import type { Language, Member, Message, RoomState, Task } from '@/lib/types';
-import { LANGUAGE_NAMES } from '@/lib/types';
+import { LANGUAGE_NAMES, LANGUAGE_NATIVE_NAMES } from '@/lib/types';
 import {
   canRequestSummary,
   initialSummaryUiState,
+  selectedSummary,
   summaryAudioButtonLabel,
+  summaryAudioError,
+  summaryAudioUrl,
   summaryHasRetry,
   summaryMeta,
   summaryLines,
   summaryUiReducer,
+  type SummarySelection,
 } from '@/lib/summary';
 import { clearSession, loadAvatarVariant, loadSession } from '@/lib/profile';
 import { transport, type ConnectionStatus } from '@/lib/transport';
@@ -35,14 +39,6 @@ function readFlag(key: string): boolean {
     return window.sessionStorage.getItem(key) === '1';
   } catch {
     return false;
-  }
-}
-
-function readRecapPref(): 'en' | 'self' {
-  try {
-    return window.localStorage.getItem('taalmel:recapLanguage') === 'en' ? 'en' : 'self';
-  } catch {
-    return 'self';
   }
 }
 
@@ -104,12 +100,15 @@ function RoomInner() {
   const [error, setError] = useState('');
   const [leaving, setLeaving] = useState(false);
   const feedRef = useRef<HTMLDivElement>(null);
+  const summaryCardRef = useRef<HTMLElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
-  const audioUrlRef = useRef<string | null>(null);
-  const summaryIdRef = useRef<string | null>(null);
+  /** Object URLs per summary id (English/native tracked separately). */
+  const audioUrlsRef = useRef<Record<string, string>>({});
   const summaryRequestRef = useRef(0);
   const audioRequestRef = useRef(0);
-  const autoPlayRef = useRef(false);
+  /** Summary id to autoplay once its audio URL lands (Play press only). */
+  const autoPlayForIdRef = useRef<string | null>(null);
+  const scrollToSummaryRef = useRef(false);
   const mountedRef = useRef(true);
   const lastRevisionRef = useRef(-1);
   const [floorHolderId, setFloorHolderId] = useState<string | null>(null);
@@ -120,7 +119,6 @@ function RoomInner() {
   const [meAvatarVariant] = useState(() => loadAvatarVariant());
   const [muted, setMuted] = useState(() => readFlag('taalmel:muted'));
   const [playingKey, setPlayingKey] = useState<string | null>(null);
-  const [recapPref, setRecapPref] = useState<'en' | 'self'>(() => readRecapPref());
   /** Set when this tab was evicted by a room switch in another tab: the new
    *  active code, or '' when the guest has no active room. Never auto-navigate. */
   const [switchedTo, setSwitchedTo] = useState<string | null>(null);
@@ -229,20 +227,28 @@ function RoomInner() {
       mountedRef.current = false;
       autoAudioRef.current?.pause();
       autoAudioRef.current = null;
-      if (audioUrlRef.current) {
-        URL.revokeObjectURL(audioUrlRef.current);
-        audioUrlRef.current = null;
-      }
+      for (const url of Object.values(audioUrlsRef.current)) URL.revokeObjectURL(url);
+      audioUrlsRef.current = {};
     };
   }, []);
 
   useEffect(() => {
-    audioUrlRef.current = summaryState.audioUrl;
-  }, [summaryState.audioUrl]);
+    audioUrlsRef.current = summaryState.audioUrls;
+  }, [summaryState.audioUrls]);
 
+  // Autoplay only the variant whose Play was pressed, and only while it is
+  // still the selected one (switching language never autoplays).
   useEffect(() => {
-    if (!summaryState.audioUrl || !autoPlayRef.current) return;
-    autoPlayRef.current = false;
+    const targetId = autoPlayForIdRef.current;
+    if (targetId === null) return;
+    const summary = selectedSummary(summaryState);
+    if (summary === null || summary.summaryId !== targetId) {
+      autoPlayForIdRef.current = null;
+      return;
+    }
+    const url = summaryAudioUrl(summaryState, summary);
+    if (!url) return;
+    autoPlayForIdRef.current = null;
     const audio = audioRef.current;
     if (!audio) return;
     audio.currentTime = 0;
@@ -250,11 +256,25 @@ function RoomInner() {
       if (mountedRef.current) {
         dispatchSummary({
           type: 'audio-error',
+          summaryId: targetId,
           message: 'Could not play the summary audio. Press Retry audio to try again.',
         });
       }
     });
-  }, [summaryState.audioUrl]);
+  }, [summaryState]);
+
+  // Bring a freshly generated summary into view at the end of the feed.
+  useEffect(() => {
+    if (!scrollToSummaryRef.current) return;
+    if (!summaryState.english && !summaryState.native) return;
+    scrollToSummaryRef.current = false;
+    summaryCardRef.current?.scrollIntoView({
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        ? 'auto'
+        : 'smooth',
+      block: 'nearest',
+    });
+  }, [summaryState.english, summaryState.native]);
 
   useEffect(() => {
     if (!code) {
@@ -418,19 +438,43 @@ function RoomInner() {
 
   useEffect(() => {
     if (firstFeedRun.current) {
+      if (visibleMessages.length === 0) return;
       firstFeedRun.current = false;
+      // Land at the latest messages (the feed is a scrollable column now,
+      // most visibly on mobile where the sidebar takes vertical space).
+      const feed = feedRef.current;
+      if (feed && feed.scrollHeight > feed.clientHeight + 4) {
+        feed.scrollTop = feed.scrollHeight;
+        requestAnimationFrame(() => {
+          feed.scrollTop = feed.scrollHeight;
+        });
+      }
       return;
     }
-    // Follow incoming messages only near the bottom; otherwise offer New messages.
-    const nearBottom = window.innerHeight + window.scrollY >= document.body.scrollHeight - 240;
-    if (nearBottom) {
-      window.scrollTo({
-        top: document.body.scrollHeight,
-        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
-      });
-      setShowNew(false);
+    // Follow incoming messages only near the bottom; otherwise offer New
+    // messages. Desktop scrolls the feed itself; mobile scrolls the page.
+    const feed = feedRef.current;
+    if (!feed) return;
+    const behavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      ? ('auto' as const)
+      : ('smooth' as const);
+    if (feed.scrollHeight > feed.clientHeight + 4) {
+      const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 240;
+      if (nearBottom) {
+        feed.scrollTo({ top: feed.scrollHeight, behavior });
+        setShowNew(false);
+      } else {
+        setShowNew(true);
+      }
     } else {
-      setShowNew(true);
+      const nearBottom =
+        window.innerHeight + window.scrollY >= document.body.scrollHeight - 240;
+      if (nearBottom) {
+        window.scrollTo({ top: document.body.scrollHeight, behavior });
+        setShowNew(false);
+      } else {
+        setShowNew(true);
+      }
     }
   }, [visibleMessages.length]);
 
@@ -493,18 +537,6 @@ function RoomInner() {
     );
   }
 
-  const clearSummary = () => {
-    summaryRequestRef.current += 1;
-    audioRequestRef.current += 1;
-    autoPlayRef.current = false;
-    summaryIdRef.current = null;
-    if (audioUrlRef.current) {
-      URL.revokeObjectURL(audioUrlRef.current);
-      audioUrlRef.current = null;
-    }
-    dispatchSummary({ type: 'reset' });
-  };
-
   const leave = async () => {
     setLeaving(true);
     setError('');
@@ -530,10 +562,15 @@ function RoomInner() {
   };
 
   const scrollFeedBottom = () => {
-    window.scrollTo({
-      top: document.body.scrollHeight,
-      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
-    });
+    const feed = feedRef.current;
+    const behavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      ? ('auto' as const)
+      : ('smooth' as const);
+    if (feed && feed.scrollHeight > feed.clientHeight + 4) {
+      feed.scrollTo({ top: feed.scrollHeight, behavior });
+    } else {
+      window.scrollTo({ top: document.body.scrollHeight, behavior });
+    }
     setShowNew(false);
   };
 
@@ -558,30 +595,45 @@ function RoomInner() {
     summaryRequestRef.current = requestId;
     dispatchSummary({ type: 'request-start' });
     try {
-      const result = await transport.summarize(code, recapPref);
+      // Single request: canonical English + native translation together.
+      const result = await transport.summarize(code);
       if (!mountedRef.current || requestId !== summaryRequestRef.current) return;
-      const sameSummary = summaryIdRef.current === result.summaryId;
-      if (!sameSummary) {
-        audioRequestRef.current += 1;
-        autoPlayRef.current = false;
-        if (audioUrlRef.current) {
-          URL.revokeObjectURL(audioUrlRef.current);
-          audioUrlRef.current = null;
+      const keepIds = new Set(
+        [result.english.summaryId, result.native?.summaryId].filter(
+          (id): id is string => typeof id === 'string',
+        ),
+      );
+      for (const [id, url] of Object.entries(audioUrlsRef.current)) {
+        if (!keepIds.has(id)) {
+          URL.revokeObjectURL(url);
+          delete audioUrlsRef.current[id];
         }
       }
-      summaryIdRef.current = result.summaryId;
-      dispatchSummary({ type: 'request-success', summary: result });
+      scrollToSummaryRef.current = true;
+      dispatchSummary({
+        type: 'request-success',
+        english: result.english,
+        native: result.native,
+      });
     } catch (err) {
       if (!mountedRef.current || requestId !== summaryRequestRef.current) return;
       dispatchSummary({ type: 'request-error', message: apiErrorMessage(err) });
     }
   };
 
-  const playSummary = async () => {
-    const summary = summaryState.summary;
-    if (!summary || summaryState.audioLoading) return;
+  /** Local-only language switch: pauses playback, never refetches. */
+  const selectSummaryLanguage = (selection: SummarySelection) => {
+    if (selection === summaryState.selected) return;
+    audioRef.current?.pause();
+    autoPlayForIdRef.current = null;
+    dispatchSummary({ type: 'select-language', selection });
+  };
 
-    if (summaryState.audioUrl) {
+  const playSummary = async () => {
+    const summary = selectedSummary(summaryState);
+    if (!summary || summaryState.audioLoadingId === summary.summaryId) return;
+
+    if (summaryAudioUrl(summaryState, summary)) {
       const audio = audioRef.current;
       if (!audio) return;
       audio.currentTime = 0;
@@ -590,6 +642,7 @@ function RoomInner() {
       } catch {
         dispatchSummary({
           type: 'audio-error',
+          summaryId: summary.summaryId,
           message: 'Could not play the summary audio. Press Retry audio to try again.',
         });
       }
@@ -598,26 +651,22 @@ function RoomInner() {
 
     const requestId = audioRequestRef.current + 1;
     audioRequestRef.current = requestId;
-    dispatchSummary({ type: 'audio-start' });
+    dispatchSummary({ type: 'audio-start', summaryId: summary.summaryId });
     try {
       const blob = await transport.fetchSummaryAudio(code, summary.summaryId);
-      if (
-        !mountedRef.current ||
-        requestId !== audioRequestRef.current ||
-        summaryIdRef.current !== summary.summaryId
-      ) {
-        return;
-      }
+      if (!mountedRef.current || requestId !== audioRequestRef.current) return;
       const url = URL.createObjectURL(blob);
-      if (audioUrlRef.current) {
-        URL.revokeObjectURL(audioUrlRef.current);
-      }
-      audioUrlRef.current = url;
-      autoPlayRef.current = true;
-      dispatchSummary({ type: 'audio-success', audioUrl: url });
+      audioUrlsRef.current = { ...audioUrlsRef.current, [summary.summaryId]: url };
+      // Autoplay only if this variant is still selected when audio lands.
+      autoPlayForIdRef.current = summary.summaryId;
+      dispatchSummary({ type: 'audio-success', summaryId: summary.summaryId, audioUrl: url });
     } catch (err) {
       if (!mountedRef.current || requestId !== audioRequestRef.current) return;
-      dispatchSummary({ type: 'audio-error', message: apiErrorMessage(err) });
+      dispatchSummary({
+        type: 'audio-error',
+        summaryId: summary.summaryId,
+        message: apiErrorMessage(err),
+      });
     }
   };
 
@@ -649,18 +698,6 @@ function RoomInner() {
     }
     queueRef.current?.setMuted(next);
     if (!next) queueRef.current?.resume();
-  };
-
-  const changeRecapPref = (pref: 'en' | 'self') => {
-    if (pref === recapPref) return;
-    setRecapPref(pref);
-    try {
-      window.localStorage.setItem('taalmel:recapLanguage', pref);
-    } catch {
-      // ignore storage failures
-    }
-    // A new recap language has a different summary cache key.
-    clearSummary();
   };
 
   const taskCard = (activeTask: Task) => (
@@ -880,112 +917,28 @@ function RoomInner() {
           )}
         </div>
 
-        <details className="room-recap">
-          <summary>Catch me up</summary>
-          {me.language !== 'en' && (
-            <div className="row" role="group" aria-label="Recap language" style={{ marginTop: 12 }}>
-              <button
-                type="button"
-                className={`btn btn--small ${recapPref === 'en' ? 'btn--primary' : 'btn--ghost'}`}
-                aria-pressed={recapPref === 'en'}
-                onClick={() => changeRecapPref('en')}
-              >
-                English recap
-              </button>
-              <button
-                type="button"
-                className={`btn btn--small ${recapPref === 'self' ? 'btn--primary' : 'btn--ghost'}`}
-                aria-pressed={recapPref === 'self'}
-                onClick={() => changeRecapPref('self')}
-              >
-                {LANGUAGE_NAMES[me.language]} recap
-              </button>
-            </div>
-          )}
+        <div className="room-recap">
           <button
             type="button"
             className="catchup"
             disabled={summaryState.loading}
             onClick={() => void runCatchup()}
           >
-            {summaryState.loading
-              ? 'Summarising the last 30 minutes…'
-              : 'Catch me up on the last 30 minutes'}
+            {summaryState.loading ? '▸ Summarising…' : '▸ Catch me up'}
           </button>
           {summaryState.error && (
-            <p className="catchup__error" role="alert">
+            <p className="room-recap__error" role="alert">
               {summaryState.error}
             </p>
           )}
-          {summaryState.summary &&
-            (() => {
-              const summary = summaryState.summary;
-              const meta = summaryMeta(summary, LANGUAGE_NAMES[summary.language as Language]);
-              return (
-                <section className="summary-card" aria-label="Catch-up summary" aria-live="polite">
-                  <header className="summary-card__head">
-                    <div>
-                      <p className="task__label">Catch-up · last {summary.windowMinutes} minutes</p>
-                      <p className="summary-card__meta muted">
-                        {meta.languageLabel} · {meta.sourceCountLabel} · {meta.cacheLabel}
-                        {summary.language === 'en' && me.language !== 'en' && recapPref === 'self'
-                          ? ' · Showing English recap'
-                          : ''}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      className="btn btn--primary btn--small icontext"
-                      disabled={summaryState.audioLoading}
-                      onClick={() => void playSummary()}
-                    >
-                      <PlayIcon width={13} height={13} /> {summaryAudioButtonLabel(summaryState)}
-                    </button>
-                  </header>
-
-                  <div className="summary-card__text">
-                    {summaryLines(summary.text).map((line, index) =>
-                      line.length === 0 ? (
-                        <span key={index} className="summary-card__gap" aria-hidden />
-                      ) : index === 0 ? (
-                        <h2 key={index} className="summary-card__title">
-                          {line}
-                        </h2>
-                      ) : (
-                        <p key={index}>{line}</p>
-                      ),
-                    )}
-                  </div>
-
-                  {summaryState.audioUrl && (
-                    <audio
-                      ref={audioRef}
-                      className="summary-card__audio"
-                      controls
-                      src={summaryState.audioUrl}
-                      onPlay={() => queueRef.current?.pause()}
-                      onPause={() => queueRef.current?.resume()}
-                      onEnded={() => queueRef.current?.resume()}
-                    />
-                  )}
-                  {summaryState.audioError && (
-                    <p className="catchup__error" role="alert">
-                      {summaryState.audioError}{' '}
-                      {summaryHasRetry(summaryState) && (
-                        <button
-                          type="button"
-                          className="linkbtn"
-                          onClick={() => void playSummary()}
-                        >
-                          Retry audio
-                        </button>
-                      )}
-                    </p>
-                  )}
-                </section>
-              );
-            })()}
-        </details>
+          {summaryState.english !== null &&
+            summaryState.native === null &&
+            me.language !== 'en' && (
+              <p className="muted" style={{ fontSize: '0.82rem', marginTop: 6 }}>
+                Native summary unavailable right now — showing English. Catch me up again to retry.
+              </p>
+            )}
+        </div>
       </aside>
       <div className="room-main">
         {(connectionNote || error) && (
@@ -1068,6 +1021,109 @@ function RoomInner() {
               />
             ))
           )}
+          {summaryState.english !== null &&
+            (() => {
+              const summary = selectedSummary(summaryState);
+              if (summary === null) return null;
+              const meta = summaryMeta(summary, LANGUAGE_NAMES[summary.language as Language]);
+              const audioUrl = summaryAudioUrl(summaryState, summary);
+              const audioError = summaryAudioError(summaryState);
+              const showSelector =
+                me.language !== 'en' && summaryState.native !== null;
+              return (
+                <section
+                  ref={summaryCardRef}
+                  className="summary-card"
+                  aria-label="Catch-up summary"
+                  aria-live="polite"
+                >
+                  <header className="summary-card__head">
+                    <div>
+                      <h2 className="summary-card__heading">Catch-up summary</h2>
+                      <p className="summary-card__meta muted">
+                        Last {summary.windowMinutes} minutes · {meta.sourceCountLabel}
+                      </p>
+                      {showSelector && (
+                        <div
+                          className="summary-lang"
+                          role="group"
+                          aria-label="Summary language"
+                        >
+                          <button
+                            type="button"
+                            className="summary-lang__opt"
+                            aria-pressed={summaryState.selected === 'native'}
+                            onClick={() => selectSummaryLanguage('native')}
+                          >
+                            {LANGUAGE_NATIVE_NAMES[me.language]}
+                          </button>
+                          <span className="summary-lang__sep" aria-hidden="true">
+                            |
+                          </span>
+                          <button
+                            type="button"
+                            className="summary-lang__opt"
+                            aria-pressed={summaryState.selected === 'en'}
+                            onClick={() => selectSummaryLanguage('en')}
+                          >
+                            English
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn--primary btn--small icontext"
+                      disabled={summaryState.audioLoadingId === summary.summaryId}
+                      onClick={() => void playSummary()}
+                    >
+                      <PlayIcon width={13} height={13} /> {summaryAudioButtonLabel(summaryState)}
+                    </button>
+                  </header>
+
+                  <div className="summary-card__text">
+                    {summaryLines(summary.text).map((line, index) =>
+                      line.length === 0 ? (
+                        <span key={index} className="summary-card__gap" aria-hidden />
+                      ) : index === 0 ? (
+                        <h2 key={index} className="summary-card__title">
+                          {line}
+                        </h2>
+                      ) : (
+                        <p key={index}>{line}</p>
+                      ),
+                    )}
+                  </div>
+
+                  {audioUrl && (
+                    <audio
+                      key={summary.summaryId}
+                      ref={audioRef}
+                      className="summary-card__audio"
+                      controls
+                      src={audioUrl}
+                      onPlay={() => queueRef.current?.pause()}
+                      onPause={() => queueRef.current?.resume()}
+                      onEnded={() => queueRef.current?.resume()}
+                    />
+                  )}
+                  {audioError && (
+                    <p className="catchup__error" role="alert">
+                      {audioError}{' '}
+                      {summaryHasRetry(summaryState) && (
+                        <button
+                          type="button"
+                          className="linkbtn"
+                          onClick={() => void playSummary()}
+                        >
+                          Retry audio
+                        </button>
+                      )}
+                    </p>
+                  )}
+                </section>
+              );
+            })()}
         </div>
         {showNew && visibleMessages.length > 0 && (
           <div className="row" style={{ justifyContent: 'center' }}>

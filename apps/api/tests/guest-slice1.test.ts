@@ -275,12 +275,15 @@ describe('guest join history boundary', () => {
     });
     expect(guestSummary.statusCode).toBe(200);
     const guestBody = guestSummary.json<{
-      sourceMessageIds: string[];
-      sourceMessageCount: number;
+      english: { sourceMessageIds: string[]; sourceMessageCount: number };
+      native: { sourceMessageIds: string[]; sourceMessageCount: number; cached: boolean } | null;
     }>();
-    expect(guestBody.sourceMessageIds).not.toContain(beforeId);
-    expect(guestBody.sourceMessageIds).toContain(afterId);
-    expect(guestBody.sourceMessageCount).toBe(guestBody.sourceMessageIds.length);
+    // Both variants are filtered to the late joiner's history boundary.
+    for (const variant of [guestBody.english, guestBody.native]) {
+      expect(variant?.sourceMessageIds).not.toContain(beforeId);
+      expect(variant?.sourceMessageIds).toContain(afterId);
+      expect(variant?.sourceMessageCount).toBe(variant?.sourceMessageIds.length);
+    }
 
     // The early guest reuses the same cached hi summary unfiltered — the
     // response filter did not mutate the shared cache.
@@ -291,10 +294,14 @@ describe('guest join history boundary', () => {
       payload: {},
     });
     expect(earlySummary.statusCode).toBe(200);
-    const earlyBody = earlySummary.json<{ sourceMessageIds: string[]; cached: boolean }>();
-    expect(earlyBody.cached).toBe(true);
-    expect(earlyBody.sourceMessageIds).toContain(beforeId);
-    expect(earlyBody.sourceMessageIds).toContain(afterId);
+    const earlyBody = earlySummary.json<{
+      english: { sourceMessageIds: string[] };
+      native: { sourceMessageIds: string[]; cached: boolean } | null;
+    }>();
+    expect(earlyBody.native?.cached).toBe(true);
+    expect(earlyBody.native?.sourceMessageIds).toContain(beforeId);
+    expect(earlyBody.native?.sourceMessageIds).toContain(afterId);
+    expect(earlyBody.english.sourceMessageIds).toContain(beforeId);
   });
 });
 
