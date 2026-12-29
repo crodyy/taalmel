@@ -1,0 +1,11 @@
+# Taalmel implementation brief
+
+Start from the latest origin/main and preserve unrelated local work. Use Ponytail for scope, Superpowers for debugging and verification, and Design Taste Frontend plus UI UX Pro Max for the UI. Parallelize independent work with clear file ownership.
+
+1. Room deletion. Only the original creator can permanently delete a room, including while people are inside. Check ownership on the server using the stored creator identity. Confirm the action and explain that room messages, audio, tasks, and recaps will be deleted and participants disconnected. Invalidate the invite, notify connected participants with “This room was deleted,” and return them to Home. Preserve guest accounts and unrelated rooms.
+2. Home. Show Created rooms, Active rooms, and Past rooms. List each room once in that priority order. Owned rooms go under Created with Open and Delete, even when currently joined. The current room goes under Active if owned by someone else. Previously joined rooms that still exist go under Past with Rejoin. Preserve one active room per guest and existing history-access rules.
+3. Room header. Start collapsed, ending immediately below Tasks. Keep the room name, copy-invite icon, member avatars, room ID, listening language, Tasks, and a visible expand control. Put Leave room beside the room ID and listening-language block with a small gap, red text and border, and neutral fill. Expanding reveals Search messages, audio controls, and Catch me up. Keep existing actions and match the app’s spacing, corners, and tap targets.
+4. Late joiners. Show a dismissible in-chat prompt once per membership when the room already had conversation activity. The Catch me up action opens the existing recap flow. Keep the same action in the expanded panel. Earlier messages and audio stay private.
+5. ID card. Use the supplied lanyard screenshot as a reference for a stitched strap and visible clasp. Add “Powered by Sarvam” directly beneath the Taalmel logo, with readable spacing. Match the on-screen card and the shared/downloaded image.
+
+Verify owner-only deletion with connected guests and a stale invite, Home deduplication, the collapsed header at phone width, catch-up behavior on late join and reconnect, and ID card export. Report tests and any migration. Keep production untouched pending rollout approval.
