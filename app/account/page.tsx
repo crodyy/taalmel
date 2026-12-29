@@ -498,8 +498,11 @@ export default function AccountPage() {
               </p>
             )}
           </div>
-          <div className="card" style={{ width: '100%' }}>
+          <div className="card profile-settings">
             <button type="button" className="nvrow" onClick={() => go('voice')}>
+              <span className="nvrow__icon" aria-hidden="true">
+                <VolumeIcon width={20} height={20} />
+              </span>
               <span className="nvrow__text">
                 <span className="nvrow__title">Voice &amp; recap</span>
                 <span className="nvrow__sub">{voiceSummary}</span>
@@ -509,6 +512,9 @@ export default function AccountPage() {
               </span>
             </button>
             <button type="button" className="nvrow" onClick={() => go('sound')}>
+              <span className="nvrow__icon" aria-hidden="true">
+                <MicIcon width={20} height={20} />
+              </span>
               <span className="nvrow__text">
                 <span className="nvrow__title">Sound &amp; microphone</span>
                 <span className="nvrow__sub">Test this device before speaking.</span>
