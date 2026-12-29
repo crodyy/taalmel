@@ -1,3 +1,5 @@
+![Taalmel](public/banner.png)
+
 # Taalmel
 
 **Taalmel is a multilingual push-to-talk app for event crews.** Share an invite, speak or type in the room, and turn a spoken request into a task volunteers can accept — everyone hears it in their own listening language.
