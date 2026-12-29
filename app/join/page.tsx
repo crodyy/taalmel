@@ -7,6 +7,7 @@ import { LANGUAGES } from '@/lib/types';
 import { loadProfile, loadSession, loadVoicePreset, rememberRoom, uid } from '@/lib/profile';
 import { transport } from '@/lib/transport';
 import { apiErrorMessage } from '@/lib/api';
+import { roomUrl } from '@/lib/room-resolve';
 
 function JoinInner() {
   const router = useRouter();
@@ -73,11 +74,19 @@ function JoinInner() {
 
     try {
       let saved = await transport.join(code, member);
-      if (saved.name !== member.name || saved.language !== member.language) {
-        saved = await transport.updateMember(code, member);
+      const presetWanted = voicePreset ?? null;
+      if (saved.name !== member.name || (saved.voicePreset ?? null) !== presetWanted) {
+        // Reconcile name/preset against the server-assigned member identity
+        // (server role and locked language win); start from the returned
+        // member so the member ID, role and locked language are preserved.
+        saved = await transport.updateMember(code, {
+          ...saved,
+          name: member.name,
+          ...(presetWanted ? { voicePreset: presetWanted } : {}),
+        });
       }
       rememberRoom(code, roomName);
-      router.push('/room');
+      router.push(roomUrl(code));
     } catch (err) {
       setError(apiErrorMessage(err));
       setSubmitting(false);

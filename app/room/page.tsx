@@ -16,7 +16,8 @@ import {
 import { clearSession, loadAvatarVariant, loadSession } from '@/lib/profile';
 import { transport, type ConnectionStatus } from '@/lib/transport';
 import { PlaybackQueue, playbackKey } from '@/lib/playback';
-import { ApiError, apiErrorMessage } from '@/lib/api';
+import { ApiError, apiErrorMessage, fetchGuestSessionMe } from '@/lib/api';
+import { roomUrl } from '@/lib/room-resolve';
 import MessageItem from '@/components/MessageItem';
 import TaskCard from '@/components/TaskCard';
 import TalkBar from '@/components/TalkBar';
@@ -55,6 +56,39 @@ function loadPlayedKeys(code: string): Set<string> {
   }
 }
 
+function BareRoom() {
+  const router = useRouter();
+  const [checked, setChecked] = useState(false);
+  useEffect(() => {
+    let live = true;
+    fetchGuestSessionMe()
+      .then((me) => {
+        if (!live) return;
+        if (me.activeRoomCode) {
+          router.replace(roomUrl(me.activeRoomCode));
+        } else {
+          setChecked(true);
+        }
+      })
+      .catch(() => {
+        if (live) setChecked(true);
+      });
+    return () => {
+      live = false;
+    };
+  }, [router]);
+  if (!checked) return <p className="muted">Loading…</p>;
+  return (
+    <div>
+      <h1>Room</h1>
+      <p>No room joined</p>
+      <p className="muted">
+        <a href="/">Go to Home to create a channel or join one with an invite code.</a>
+      </p>
+    </div>
+  );
+}
+
 function RoomInner() {
   const router = useRouter();
   const params = useSearchParams();
@@ -85,6 +119,9 @@ function RoomInner() {
   const [muted, setMuted] = useState(() => readFlag('taalmel:muted'));
   const [playingKey, setPlayingKey] = useState<string | null>(null);
   const [recapPref, setRecapPref] = useState<'en' | 'self'>(() => readRecapPref());
+  /** Set when this tab was evicted by a room switch in another tab: the new
+   *  active code, or '' when the guest has no active room. Never auto-navigate. */
+  const [switchedTo, setSwitchedTo] = useState<string | null>(null);
   const meRef = useRef<{ id: string; language: Language } | null>(null);
   const queueRef = useRef<PlaybackQueue | null>(null);
   const announcedKeysRef = useRef<Set<string>>(new Set());
@@ -276,6 +313,26 @@ function RoomInner() {
             },
             onError: (message, errCode) => {
               if (!active) return;
+              if (errCode === 'MEMBER_LEFT') {
+                // This tab was evicted by a room switch in another tab.
+                // Stop media, drop stale state, and offer — never force — the move.
+                queueRef.current?.clear();
+                queueRef.current?.pause();
+                clearSession(code);
+                setRoom(null);
+                setMe(null);
+                setFloorHolderId(null);
+                setStatus('disconnected');
+                void fetchGuestSessionMe()
+                  .then((me) => {
+                    if (!active) return;
+                    setSwitchedTo(me.activeRoomCode && me.activeRoomCode !== code ? me.activeRoomCode : '');
+                  })
+                  .catch(() => {
+                    if (active) setSwitchedTo('');
+                  });
+                return;
+              }
               if (errCode === 'UNAUTHENTICATED' || errCode === 'FORBIDDEN') {
                 clearSession(code);
                 router.replace(`/join?room=${code}`);
@@ -328,13 +385,30 @@ function RoomInner() {
   }, [room, me]);
 
   if (!code) {
+    return <BareRoom />;
+  }
+
+  if (switchedTo !== null) {
     return (
       <div>
-        <h1>Room</h1>
-        <p>No room joined</p>
-        <p className="muted">
-          <a href="/">Go to Home to create a channel or join one with an invite code.</a>
-        </p>
+        <h1>Channel</h1>
+        <section className="card" role="status">
+          <p style={{ marginTop: 0 }}>
+            {switchedTo
+              ? `You joined room ${switchedTo} in another tab. This tab is no longer in room ${code}.`
+              : `You left room ${code}. This tab is no longer in that channel.`}
+          </p>
+          <div className="stack">
+            {switchedTo ? (
+              <a href={roomUrl(switchedTo)} className="btn btn--primary">
+                Open room {switchedTo}
+              </a>
+            ) : null}
+            <a href="/" className="btn">
+              Back to Home
+            </a>
+          </div>
+        </section>
       </div>
     );
   }

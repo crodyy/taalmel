@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { loadProfile, rememberRoom } from "@/lib/profile";
 import { transport } from "@/lib/transport";
 import { apiErrorMessage, fetchGuestSessionMe, pingHealth } from "@/lib/api";
+import { roomUrl } from "@/lib/room-resolve";
 
 type Health = "pending" | "ok" | "failed";
 
@@ -113,7 +114,7 @@ export default function LobbyPage() {
         <section className="card" aria-label="Active room">
           <h2>You&apos;re in room {activeRoom}</h2>
           <div className="stack">
-            <Link href="/room" className="btn btn--primary">
+            <Link href={activeRoom ? roomUrl(activeRoom) : "/room"} className="btn btn--primary">
               Open room
             </Link>
           </div>

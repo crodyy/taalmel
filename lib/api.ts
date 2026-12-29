@@ -163,6 +163,13 @@ export interface GuestSession {
   guest: { id: string; name: string; role: string };
   expiresAt: string;
   activeRoomCode: string | null;
+  /** Null when the guest has no active room (matches GET /guest-sessions/me). */
+  activeMembership: {
+    roomId: string;
+    memberId: string;
+    language: Language;
+    historyAfterSeq: number;
+  } | null;
 }
 
 /** Creates (or reuses server-side) the browser guest session; sets the HttpOnly cookie. */

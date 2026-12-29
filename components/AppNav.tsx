@@ -1,14 +1,11 @@
 'use client';
 
 import Link from 'next/link';
+import { useEffect, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { HomeIcon, MicIcon, UserIcon } from '@/components/Icons';
-
-const ITEMS = [
-  { href: '/', label: 'Home', Icon: HomeIcon },
-  { href: '/room', label: 'Room', Icon: MicIcon },
-  { href: '/account', label: 'Profile', Icon: UserIcon },
-] as const;
+import { fetchGuestSessionMe } from '@/lib/api';
+import { roomUrl } from '@/lib/room-resolve';
 
 function isActive(pathname: string | null, href: string): boolean {
   if (!pathname) return false;
@@ -16,27 +13,65 @@ function isActive(pathname: string | null, href: string): boolean {
   return pathname === href || pathname.startsWith(`${href}/`);
 }
 
+function RoomTab({ active }: { active: boolean }) {
+  const [href, setHref] = useState('/room');
+  useEffect(() => {
+    let live = true;
+    fetchGuestSessionMe()
+      .then((me) => {
+        if (live && me.activeRoomCode) setHref(roomUrl(me.activeRoomCode));
+      })
+      .catch(() => {
+        // No guest session: the Room page shows the "No room joined" empty state.
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
+  return (
+    <Link
+      href={href}
+      className="appnav__item"
+      aria-label="Room"
+      aria-current={active ? 'page' : undefined}
+    >
+      <MicIcon width={19} height={19} aria-hidden="true" />
+      <span>Room</span>
+    </Link>
+  );
+}
+
 export default function AppNav() {
   const pathname = usePathname();
+  const roomActive = pathname === '/room' || pathname?.startsWith('/room/') === true;
   return (
     <nav className="appnav" aria-label="Main">
       <ul className="appnav__list">
-        {ITEMS.map(({ href, label, Icon }) => {
-          const active = isActive(pathname, href);
-          return (
-            <li key={href}>
-              <Link
-                href={href}
-                className="appnav__item"
-                aria-label={label}
-                aria-current={active ? 'page' : undefined}
-              >
-                <Icon width={19} height={19} aria-hidden="true" />
-                <span>{label}</span>
-              </Link>
-            </li>
-          );
-        })}
+        <li>
+          <Link
+            href="/"
+            className="appnav__item"
+            aria-label="Home"
+            aria-current={isActive(pathname, '/') ? 'page' : undefined}
+          >
+            <HomeIcon width={19} height={19} aria-hidden="true" />
+            <span>Home</span>
+          </Link>
+        </li>
+        <li>
+          <RoomTab active={roomActive} />
+        </li>
+        <li>
+          <Link
+            href="/account"
+            className="appnav__item"
+            aria-label="Profile"
+            aria-current={isActive(pathname, '/account') ? 'page' : undefined}
+          >
+            <UserIcon width={19} height={19} aria-hidden="true" />
+            <span>Profile</span>
+          </Link>
+        </li>
       </ul>
     </nav>
   );
