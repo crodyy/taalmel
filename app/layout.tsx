@@ -29,15 +29,16 @@ export const metadata = {
 export const viewport = {
   width: "device-width",
   initialScale: 1,
+  viewportFit: "cover",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" className={`${sans.variable} ${display.variable}`}>
       <body>
-        <header className="topbar">
-          <a className="topbar__brand" href="/" aria-label="Taalmel home">
-            <img className="topbar__logo" src="/logo.png" alt="Taalmel" width={1543} height={753} />
+        <header className="canopy">
+          <a className="canopy__brand" href="/" aria-label="Taalmel home">
+            <img className="canopy__logo" src="/logo.png" alt="Taalmel" width={1543} height={753} />
           </a>
         </header>
         <AppNav />

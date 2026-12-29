@@ -1,73 +1,142 @@
 'use client';
 
-import { Suspense, useEffect, useState } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import type { Language, Member } from '@/lib/types';
-import { LANGUAGES } from '@/lib/types';
-import { loadProfile, loadSession, loadVoicePreset, rememberRoom, uid } from '@/lib/profile';
+import { loadProfile, loadSession, loadVoicePreset, rememberRoom, saveProfile, uid } from '@/lib/profile';
 import { transport } from '@/lib/transport';
-import { apiErrorMessage } from '@/lib/api';
-import { roomUrl } from '@/lib/room-resolve';
+import { apiErrorMessage, fetchGuestSessionMe, pingHealth, type RoomPreview } from '@/lib/api';
+import { extractRoomCode, roomUrl } from '@/lib/room-resolve';
+import AvatarRing from '@/components/AvatarRing';
+import LanguagePicker, { pickerLabel } from '@/components/LanguagePicker';
+import { CharacterAvatar } from '@/components/Icons';
+
+type Health = 'pending' | 'ok' | 'failed';
 
 function JoinInner() {
   const router = useRouter();
   const params = useSearchParams();
-  const code = (params.get('room') || '').trim().toUpperCase();
+  const rawCode = (params.get('room') || '').trim().toUpperCase();
+  const code = extractRoomCode(rawCode) ?? rawCode;
 
+  const [step, setStep] = useState<'language' | 'confirm'>('language');
+  const [backTo, setBackTo] = useState(false);
   const [roomName, setRoomName] = useState(`Room ${code}`);
   const [memberCount, setMemberCount] = useState<number | null>(null);
+  const [previewOk, setPreviewOk] = useState(false);
+  const [previewError, setPreviewError] = useState('');
   const [name, setName] = useState('');
-  const [language, setLanguage] = useState<Language>('hi');
-  const [loadingPreview, setLoadingPreview] = useState(true);
+  const [language, setLanguage] = useState<Language | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [alreadyMember, setAlreadyMember] = useState(false);
+  const [lockedLanguage, setLockedLanguage] = useState<Language | null>(null);
+  const [switchFrom, setSwitchFrom] = useState<string | null>(null);
+  const [confirmSwitch, setConfirmSwitch] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [health, setHealth] = useState<Health>('pending');
+  const [slow, setSlow] = useState(false);
+  const startAt = useRef(0);
+  const pingRun = useRef(0);
+
+  const checkHealth = useCallback(async () => {
+    const run = ++pingRun.current;
+    const slowTimer = window.setTimeout(() => {
+      if (pingRun.current === run) setSlow(true);
+    }, 2500);
+    try {
+      await pingHealth();
+      if (pingRun.current !== run) return;
+      setHealth('ok');
+    } catch {
+      if (pingRun.current !== run) return;
+      if (Date.now() - startAt.current < 60_000) {
+        window.setTimeout(() => {
+          if (pingRun.current === run) void checkHealth();
+        }, 4000);
+      } else {
+        setHealth('failed');
+      }
+    } finally {
+      window.clearTimeout(slowTimer);
+    }
+  }, []);
 
   useEffect(() => {
+    startAt.current = Date.now();
+    void checkHealth();
     const profile = loadProfile();
     const existing = loadSession(code);
-    const source = existing?.member ?? profile;
-    if (source) {
-      setName(source.name);
-      setLanguage(source.language);
+    const initial = existing?.member ?? profile;
+    if (initial) {
+      setName(initial.name);
+      setLanguage(initial.language);
+      // Returning guests land on the confirmation screen.
+      if (existing) {
+        setStep('confirm');
+        setLockedLanguage(existing.member.language);
+      }
     }
 
     let active = true;
-    setLoadingPreview(true);
-    setError('');
+    // Preview starts immediately; a failed preview never enables submit.
     transport
       .previewRoom(code)
-      .then((preview) => {
+      .then((preview: RoomPreview) => {
         if (!active) return;
         setRoomName(preview.name);
         setMemberCount(preview.memberCount);
+        setPreviewOk(true);
+        setPreviewError('');
       })
       .catch((err: unknown) => {
         if (!active) return;
         setRoomName(`Room ${code}`);
-        setError(apiErrorMessage(err));
-      })
-      .finally(() => {
-        if (active) setLoadingPreview(false);
+        setPreviewOk(false);
+        setPreviewError(apiErrorMessage(err));
       });
-
+    // Already a member of this room? Offer Open room with the locked language.
+    // A different active room? Warn before switching.
+    fetchGuestSessionMe()
+      .then((me) => {
+        if (!active) return;
+        if (!me.activeRoomCode) return;
+        if (me.activeRoomCode === code) {
+          setAlreadyMember(true);
+          if (me.activeMembership) setLockedLanguage(me.activeMembership.language);
+        } else {
+          setSwitchFrom(me.activeRoomCode);
+        }
+      })
+      .catch(() => {});
     return () => {
       active = false;
+      pingRun.current += 1;
     };
-  }, [code]);
+  }, [code, checkHealth]);
+
+  const nameValid = name.trim().length >= 1 && name.trim().length <= 80;
+  const canSubmit = health === 'ok' && previewOk && nameValid && language !== null && !submitting;
 
   const enter = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canSubmit || !language) {
+      if (!extractRoomCode(rawCode)) setError('Enter a six-character code or paste your invite link.');
+      return;
+    }
+    if (switchFrom && !confirmSwitch) {
+      setConfirmSwitch(true);
+      return;
+    }
     setSubmitting(true);
     setError('');
 
     const existing = loadSession(code);
     const voicePreset = loadVoicePreset();
     const member = {
-      // Reuse this tab's session across refreshes; a new tab gets a new identity.
       id: existing?.member.id ?? uid(),
       name: name.trim() || 'You',
       language,
-      // Role is assigned by the server (creator = organizer, invitee = volunteer).
       role: existing?.member.role ?? loadProfile()?.role ?? 'volunteer',
       ...(voicePreset ? { voicePreset } : {}),
     } as Member;
@@ -76,9 +145,6 @@ function JoinInner() {
       let saved = await transport.join(code, member);
       const presetWanted = voicePreset ?? null;
       if (saved.name !== member.name || (saved.voicePreset ?? null) !== presetWanted) {
-        // Reconcile name/preset against the server-assigned member identity
-        // (server role and locked language win); start from the returned
-        // member so the member ID, role and locked language are preserved.
         saved = await transport.updateMember(code, {
           ...saved,
           name: member.name,
@@ -86,6 +152,7 @@ function JoinInner() {
         });
       }
       rememberRoom(code, roomName);
+      saveProfile({ id: saved.id, name: saved.name, language: saved.language, role: saved.role });
       router.push(roomUrl(code));
     } catch (err) {
       setError(apiErrorMessage(err));
@@ -93,62 +160,156 @@ function JoinInner() {
     }
   };
 
-  return (
-    <div>
-      <h1>Join channel</h1>
-      <div className="card">
-        <h2>{roomName}</h2>
-        <p className="muted">
-          Code <strong>{code || '—'}</strong>
-          {loadingPreview
-            ? ' · loading invite…'
-            : memberCount !== null && memberCount > 0
-              ? ` · ${memberCount} ${memberCount === 1 ? 'member' : 'members'} already in`
-              : ' · you are the first in'}
-        </p>
-        <p className="muted">
-          Prefilled from your account — changing it here only affects this tab/session, which is
-          handy for testing with several tabs open.
-        </p>
-      </div>
+  const showWake = slow && health !== 'ok';
 
-      <form onSubmit={(e) => void enter(e)} className="card">
-        <label>
-          Display name
-          <input
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Your name"
-            maxLength={80}
-            required
-          />
-        </label>
-        <label>
-          I listen in
-          <select value={language} onChange={(e) => setLanguage(e.target.value as Language)}>
-            {LANGUAGES.map((l) => (
-              <option key={l.value} value={l.value}>
-                {l.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <p className="muted">Your role is assigned by the server when you join.</p>
-        <div className="stack">
-          <button type="submit" className="btn btn--primary" disabled={submitting}>
-            {submitting ? 'Joining…' : 'Enter channel'}
-          </button>
-        </div>
-        {error && (
-          <p className="muted" role="alert">
-            {error}
-          </p>
-        )}
-        <p className="muted">
-          Privacy: voice clips will be sent to speech-processing services in a later milestone. No
-          audio is uploaded in this build.
+  if (alreadyMember) {
+    return (
+      <div className="entry">
+        <p className="eyebrow">
+          {code} · {memberCount !== null ? `${memberCount} in the room` : 'invite'}
         </p>
-      </form>
+        <div className="entry__head">
+          <h1>Join {roomName}</h1>
+          <p className="entry__sub">
+            You&rsquo;re already in this room{pickerLabel(lockedLanguage) !== 'Select a language' ? `, listening in ${pickerLabel(lockedLanguage)}` : ''}.
+          </p>
+        </div>
+        <div className="stack">
+          <a href={roomUrl(code)} className="btn btn--primary">
+            Open room
+          </a>
+          <a href="/" className="btn">
+            Back to Home
+          </a>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="entry">
+      <p className="eyebrow">{code} · preview</p>
+
+      {showWake && (
+        <section className="card" role="status">
+          <h2>Waking up the server</h2>
+          <p className="meta" style={{ marginTop: 0 }}>
+            Taalmel uses Render&rsquo;s free hosting, so the server goes to sleep when it&rsquo;s idle.
+            Waking it up can take about a minute. Your entries stay here.
+          </p>
+          {health === 'failed' && (
+            <div className="stack">
+              <button type="button" className="btn" onClick={() => {
+                startAt.current = Date.now();
+                setHealth('pending');
+                setSlow(false);
+                void checkHealth();
+              }}>
+                Retry connection
+              </button>
+            </div>
+          )}
+        </section>
+      )}
+
+      {step === 'language' && (
+        <div className={`step${backTo ? ' step--back' : ''}`}>
+          <div className="entry__head">
+            <h1>Which language do you listen in?</h1>
+            <p className="entry__sub">Hear and read translations in this language.</p>
+          </div>
+          <AvatarRing selected={language} />
+          <div className="stack">
+            <button type="button" className="picker-btn" onClick={() => setPickerOpen(true)}>
+              {language && <CharacterAvatar kind={language} size={32} variant="other" />}
+              <span lang={language ?? undefined}>{pickerLabel(language)}</span>
+              <span className="picker-btn__chev" aria-hidden="true">▾</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn--primary"
+              disabled={language === null}
+              onClick={() => { setBackTo(false); setStep('confirm'); }}
+            >
+              Continue
+            </button>
+          </div>
+        </div>
+      )}
+
+      {step === 'confirm' && (
+        <form onSubmit={(e) => void enter(e)} className={`step${backTo ? ' step--back' : ''}`}>
+          <button type="button" className="linkbtn" onClick={() => { setBackTo(true); setStep('language'); }}>
+            ‹ Back
+          </button>
+          <div className="entry__head">
+            <h1>Join {roomName}</h1>
+            <p className="entry__sub">
+              Code <strong>{code || '—'}</strong>
+              {previewOk && memberCount !== null
+                ? ` · ${memberCount} ${memberCount === 1 ? 'member' : 'members'} in the room`
+                : previewError ? ` · ${previewError}` : ' · loading invite…'}
+            </p>
+          </div>
+          <div className="card">
+            <label>
+              Display name
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Your name"
+                maxLength={80}
+                required
+              />
+            </label>
+            <label>I listen in</label>
+            <button type="button" className="picker-btn" onClick={() => setPickerOpen(true)}>
+              {language && <CharacterAvatar kind={language} size={32} variant="other" />}
+              <span lang={language ?? undefined}>{pickerLabel(language)}</span>
+              <span className="picker-btn__chev" aria-hidden="true">▾</span>
+            </button>
+            <p className="meta">Your listening language stays the same until you leave this room.</p>
+            {switchFrom && !confirmSwitch && (
+              <p className="meta" role="note">
+                Joining {roomName} will leave your current room ({switchFrom}) on this browser.
+              </p>
+            )}
+            <div className="stack">
+              {switchFrom && !confirmSwitch ? (
+                <>
+                  <button type="button" className="btn btn--primary" disabled={!canSubmit} onClick={() => setConfirmSwitch(true)}>
+                    Switch rooms
+                  </button>
+                  {switchFrom && (
+                    <a href={roomUrl(switchFrom)} className="btn">
+                      Stay here
+                    </a>
+                  )}
+                </>
+              ) : (
+                <button type="submit" className="btn btn--primary" disabled={!canSubmit}>
+                  {submitting ? 'Joining…' : 'Join as guest'}
+                </button>
+              )}
+            </div>
+            {error && (
+              <p className="meta" role="alert">
+                {error}
+              </p>
+            )}
+            <p className="meta">
+              Voice clips you send go to Sarvam for transcription and translation.
+            </p>
+          </div>
+        </form>
+      )}
+
+      <LanguagePicker
+        open={pickerOpen}
+        selected={language}
+        onSelect={(l) => setLanguage(l)}
+        onClose={() => setPickerOpen(false)}
+      />
     </div>
   );
 }
