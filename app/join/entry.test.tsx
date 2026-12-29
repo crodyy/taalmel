@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   replace: vi.fn(),
   previewRoom: vi.fn(),
   join: vi.fn(),
+  joinRoomAsGuest: vi.fn(),
   updateMember: vi.fn(),
   fetchGuestSessionMe: vi.fn(),
   pingHealth: vi.fn(),
@@ -32,6 +33,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
   const actual = (await importOriginal()) as typeof Api;
   return {
     ...actual,
+    joinRoomAsGuest: mocks.joinRoomAsGuest,
     fetchGuestSessionMe: mocks.fetchGuestSessionMe,
     pingHealth: mocks.pingHealth,
   };
@@ -81,6 +83,18 @@ afterEach(() => {
 });
 
 describe('join entry flow', () => {
+  it('restores a missing tab session using the active membership language', async () => {
+    mocks.fetchGuestSessionMe.mockResolvedValue({
+      activeRoomCode: 'K7P2QX',
+      activeMembership: { language: 'te' },
+    });
+    mocks.joinRoomAsGuest.mockResolvedValue({ member: { id: 'guest' }, token: 'fresh' });
+    await renderPage();
+    await act(async () => container!.querySelector('button')!.click());
+    expect(mocks.joinRoomAsGuest).toHaveBeenCalledWith('K7P2QX', 'te');
+    expect(sessionStorage.getItem('taalmel:session:K7P2QX')).toContain('fresh');
+    expect(mocks.replace).toHaveBeenCalledWith('/room?room=K7P2QX');
+  });
   it('starts at language selection with Continue disabled and the code preserved', async () => {
     await renderPage();
     expect(text()).toContain('Which language do you listen in?');
@@ -124,6 +138,14 @@ describe('join entry flow', () => {
     const joinBtn = container!.querySelector('button[type="submit"]') as HTMLButtonElement;
     expect(joinBtn.disabled).toBe(true);
     expect(mocks.join).not.toHaveBeenCalled();
+    mocks.previewRoom.mockResolvedValue({ code: 'K7P2QX', name: 'Main Gate Crew', memberCount: 2 });
+    const retry = Array.from(container!.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Retry invite',
+    );
+    await act(async () => retry!.click());
+    await flush();
+    expect(text()).toContain('Join Main Gate Crew');
+    expect(text()).toContain('Hindi');
   });
 
   it('warns before switching away from a different active room', async () => {

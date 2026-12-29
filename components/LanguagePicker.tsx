@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
-import { LANGUAGES, LANGUAGE_NAMES, type Language } from '@/lib/types';
+import { LANGUAGES, type Language } from '@/lib/types';
+import AvatarRing from './AvatarRing';
 import { CharacterAvatar } from '@/components/Icons';
 
 /**
@@ -84,10 +85,7 @@ export default function LanguagePicker({
                 <CharacterAvatar kind={l.value} size={40} variant="other" />
                 <span className="langrow__label">
                   <strong lang={l.value}>{script ?? l.value}</strong>
-                  <span>
-                    {name ?? LANGUAGE_NAMES[l.value]}
-                    {l.value === 'en' ? '' : ` · ${LANGUAGE_NAMES[l.value]}`}
-                  </span>
+                  {name && <span>{name}</span>}
                 </span>
                 <span className="langrow__check" aria-hidden="true">
                   {checked ? '✓' : ''}
@@ -105,4 +103,32 @@ export default function LanguagePicker({
 export function pickerLabel(selected: Language | null): string {
   if (!selected) return 'Select a language';
   return LANGUAGES.find((l) => l.value === selected)?.label ?? selected;
+}
+
+export function LanguageStep({
+  language,
+  openPicker,
+  onNext,
+  back = false,
+}: {
+  language: Language | null;
+  openPicker: () => void;
+  onNext: () => void;
+  back?: boolean;
+}) {
+  return (
+    <div className={`language-step step${back ? ' step--back' : ''}`}>
+      <AvatarRing selected={language} />
+      <div className="stack">
+        <h1>Which language do you listen in?</h1>
+        <button type="button" className="picker-btn" aria-haspopup="dialog" onClick={openPicker}>
+          <span>{pickerLabel(language)}</span>
+          <span aria-hidden="true">▾</span>
+        </button>
+        <button type="button" className="btn btn--primary" disabled={!language} onClick={onNext}>
+          Continue
+        </button>
+      </div>
+    </div>
+  );
 }

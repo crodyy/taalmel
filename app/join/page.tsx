@@ -9,13 +9,19 @@ import {
   loadVoicePreset,
   rememberRoom,
   saveProfile,
+  saveSession,
   uid,
 } from '@/lib/profile';
 import { transport } from '@/lib/transport';
-import { apiErrorMessage, fetchGuestSessionMe, pingHealth, type RoomPreview } from '@/lib/api';
+import {
+  apiErrorMessage,
+  fetchGuestSessionMe,
+  joinRoomAsGuest,
+  pingHealth,
+  type RoomPreview,
+} from '@/lib/api';
 import { extractRoomCode, roomUrl } from '@/lib/room-resolve';
-import AvatarRing from '@/components/AvatarRing';
-import LanguagePicker, { pickerLabel } from '@/components/LanguagePicker';
+import LanguagePicker, { LanguageStep, pickerLabel } from '@/components/LanguagePicker';
 import { CharacterAvatar } from '@/components/Icons';
 
 type Health = 'pending' | 'ok' | 'failed';
@@ -32,6 +38,7 @@ function JoinInner() {
   const [memberCount, setMemberCount] = useState<number | null>(null);
   const [previewOk, setPreviewOk] = useState(false);
   const [previewError, setPreviewError] = useState('');
+  const [attempt, setAttempt] = useState(0);
   const [name, setName] = useState('');
   const [language, setLanguage] = useState<Language | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -85,7 +92,18 @@ function JoinInner() {
       }
     }
 
+    return () => {
+      pingRun.current += 1;
+    };
+  }, [code, checkHealth]);
+
+  useEffect(() => {
     let active = true;
+    setPreviewError('');
+    setPreviewOk(false);
+    setAlreadyMember(false);
+    setSwitchFrom(null);
+    setConfirmSwitch(false);
     // Preview starts immediately; a failed preview never enables submit.
     transport
       .previewRoom(code)
@@ -118,9 +136,8 @@ function JoinInner() {
       .catch(() => {});
     return () => {
       active = false;
-      pingRun.current += 1;
     };
-  }, [code, checkHealth]);
+  }, [code, attempt]);
 
   const nameValid = name.trim().length >= 1 && name.trim().length <= 80;
   const canSubmit = health === 'ok' && previewOk && nameValid && language !== null && !submitting;
@@ -168,7 +185,27 @@ function JoinInner() {
     }
   };
 
-  const showWake = slow && health !== 'ok';
+  const showWake = health === 'failed' || (slow && health !== 'ok');
+
+  const resume = async () => {
+    setSubmitting(true);
+    setError('');
+    try {
+      if (!loadSession(code)) {
+        const current = await fetchGuestSessionMe();
+        if (current.activeRoomCode !== code || !current.activeMembership) {
+          throw new Error('Your active room changed. Return Home to continue.');
+        }
+        const { member, token } = await joinRoomAsGuest(code, current.activeMembership.language);
+        if (!token) throw new Error('Could not restore the room session. Please retry.');
+        saveSession(code, { member, token });
+      }
+      router.replace(roomUrl(code));
+    } catch (err) {
+      setError(apiErrorMessage(err));
+      setSubmitting(false);
+    }
+  };
 
   if (alreadyMember) {
     return (
@@ -187,9 +224,10 @@ function JoinInner() {
           </p>
         </div>
         <div className="stack">
-          <a href={roomUrl(code)} className="btn btn--primary">
-            Open room
-          </a>
+          <button className="btn btn--primary" disabled={submitting} onClick={() => void resume()}>
+            {submitting ? 'Opening…' : 'Open room'}
+          </button>
+          {error && <p role="alert">{error}</p>}
           <a href="/" className="btn">
             Back to Home
           </a>
@@ -218,6 +256,7 @@ function JoinInner() {
                   startAt.current = Date.now();
                   setHealth('pending');
                   setSlow(false);
+                  setAttempt((n) => n + 1);
                   void checkHealth();
                 }}
               >
@@ -229,33 +268,15 @@ function JoinInner() {
       )}
 
       {step === 'language' && (
-        <div className={`step${backTo ? ' step--back' : ''}`}>
-          <div className="entry__head">
-            <h1>Which language do you listen in?</h1>
-            <p className="entry__sub">Hear and read translations in this language.</p>
-          </div>
-          <AvatarRing selected={language} />
-          <div className="stack">
-            <button type="button" className="picker-btn" onClick={() => setPickerOpen(true)}>
-              {language && <CharacterAvatar kind={language} size={32} variant="other" />}
-              <span lang={language ?? undefined}>{pickerLabel(language)}</span>
-              <span className="picker-btn__chev" aria-hidden="true">
-                ▾
-              </span>
-            </button>
-            <button
-              type="button"
-              className="btn btn--primary"
-              disabled={language === null}
-              onClick={() => {
-                setBackTo(false);
-                setStep('confirm');
-              }}
-            >
-              Continue
-            </button>
-          </div>
-        </div>
+        <LanguageStep
+          language={language}
+          openPicker={() => setPickerOpen(true)}
+          back={backTo}
+          onNext={() => {
+            setBackTo(false);
+            setStep('confirm');
+          }}
+        />
       )}
 
       {step === 'confirm' && (
@@ -280,6 +301,11 @@ function JoinInner() {
                   ? ` · ${previewError}`
                   : ' · loading invite…'}
             </p>
+            {previewError && (
+              <button type="button" className="linkbtn" onClick={() => setAttempt((n) => n + 1)}>
+                Retry invite
+              </button>
+            )}
           </div>
           <div className="card">
             <label>

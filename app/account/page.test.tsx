@@ -102,6 +102,26 @@ afterEach(async () => {
   container = null;
 });
 
+it('starts a new profile with language, name and avatar before showing the badge', async () => {
+  mocks.fetchGuestSessionMe.mockRejectedValue(new Error('no guest'));
+  await renderPage();
+  expect(buttonByText('Continue').disabled).toBe(true);
+  await click(buttonByText('Select a language'));
+  await click(buttonByText('Telugu'));
+  await click(buttonByText('Continue'));
+  const input = container!.querySelector('input')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Asha');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await click(buttonByText('Continue'));
+  await click(buttonByText('Female'));
+  await click(buttonByText('Continue'));
+  expect(container!.querySelector('.badge__name')?.textContent).toBe('Asha');
+  expect(JSON.parse(localStorage.getItem('taalmel:profile')!).language).toBe('te');
+  expect(localStorage.getItem('taalmel:voicePreset')).toBeNull();
+});
+
 describe('Account voice save', () => {
   async function openVoice(): Promise<void> {
     await click(buttonByText('Voice & recap'));

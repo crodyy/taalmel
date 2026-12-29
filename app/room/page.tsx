@@ -434,12 +434,14 @@ function RoomInner() {
     }
   }, [visibleMessages.length]);
 
-  const activeTask = useMemo<Task | undefined>(() => {
-    if (!room || !me) return undefined;
+  const peopleRef = useRef<HTMLDialogElement>(null);
+  const tasksRef = useRef<HTMLDialogElement>(null);
+  const tasks = useMemo(() => {
+    if (!room || !me) return [];
     const visible = room.tasks.filter(
       (t) => t.status !== 'cancelled' && (t.status !== 'draft' || t.createdBy === me.id),
     );
-    return visible[visible.length - 1];
+    return visible.reverse();
   }, [room, me]);
 
   if (!code) {
@@ -527,13 +529,6 @@ function RoomInner() {
     }
   };
 
-  const scrollToId = (id: string) => {
-    document.getElementById(id)?.scrollIntoView({
-      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
-      block: 'start',
-    });
-  };
-
   const scrollFeedBottom = () => {
     window.scrollTo({
       top: document.body.scrollHeight,
@@ -550,7 +545,10 @@ function RoomInner() {
         location: /gate/i.test(message.sourceText) ? 'Main gate' : '',
         headcount: 2,
       })
-      .then(applyState)
+      .then((state) => {
+        applyState(state);
+        tasksRef.current?.showModal();
+      })
       .catch((err) => setError(apiErrorMessage(err)));
   };
 
@@ -665,8 +663,9 @@ function RoomInner() {
     clearSummary();
   };
 
-  const taskCard = activeTask ? (
+  const taskCard = (activeTask: Task) => (
     <TaskCard
+      key={activeTask.id}
       task={activeTask}
       members={room.members}
       me={me}
@@ -683,15 +682,15 @@ function RoomInner() {
           .catch((err) => setError(apiErrorMessage(err)));
       }}
     />
-  ) : null;
+  );
 
   const floorHolder = floorHolderId
     ? (room.members.find((m) => m.id === floorHolderId) ?? null)
     : null;
 
   const membersCard = (
-    <section className="members-card" aria-label="In this channel">
-      <h2>In this channel</h2>
+    <section className="members-card" aria-label="People">
+      <h2>People</h2>
       <ul className="members">
         {room.members.map((m) => {
           const speaking = m.id === floorHolderId;
@@ -733,29 +732,69 @@ function RoomInner() {
 
   return (
     <div className="room-shell">
-      <aside className="sidebar" aria-label="Channels">
-        <a className="sidebar__brand" href="/">
-          Taalmel
-        </a>
-        <ul className="channelnav">
-          <li>
-            <a href={`/room?room=${code}`} aria-current="page">
-              {room.name}
-            </a>
-          </li>
-        </ul>
-      </aside>
+      <aside className="room-panel" aria-label="Room">
+        <div className="room-title">
+          <h1>{room.name}</h1>
+          <button
+            className="invite-icon"
+            aria-label="Copy invite"
+            title="Copy invite"
+            onClick={() => void copyInvite()}
+          >
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              aria-hidden="true"
+            >
+              <path d="M10 13a5 5 0 0 0 7 .1l3-3a5 5 0 0 0-7-7L11 5M14 11a5 5 0 0 0-7-.1l-3 3a5 5 0 0 0 7 7L13 19" />
+            </svg>
+          </button>
+          <button
+            className="room-faces"
+            aria-label={`People (${room.members.length})`}
+            onClick={() => peopleRef.current?.showModal()}
+          >
+            {room.members.slice(0, 3).map((m) => (
+              <CharacterAvatar
+                key={m.id}
+                kind={m.language}
+                variant={m.id === me.id ? meAvatarVariant : 'other'}
+                size={34}
+              />
+            ))}
+            {room.members.length > 3 && <span>+{room.members.length - 3}</span>}
+          </button>
+        </div>
+        <p className="muted">
+          {code}
+          <br />
+          Listening in {LANGUAGE_NAMES[me.language]}
+        </p>
+        <button className="btn room-tasks" onClick={() => tasksRef.current?.showModal()}>
+          Tasks ({tasks.filter((t) => t.status !== 'closed').length})
+        </button>
+        <div className="searchbox" style={{ marginTop: 14 }}>
+          <input
+            ref={searchRef}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search messages"
+            aria-label="Search messages"
+          />
+          {query && (
+            <button type="button" className="linkbtn" onClick={() => setQuery('')}>
+              Clear search
+            </button>
+          )}
+        </div>
 
-      <div className="room-main">
         <div className="room__head">
-          <div>
-            <h1>{room.name}</h1>
-            <span className="muted">
-              {code} · {me.name} · listening in {LANGUAGE_NAMES[me.language]}
-            </span>
-          </div>
-          <div className="row" style={{ marginTop: 0 }}>
-            <span className="muted">Listening in {LANGUAGE_NAMES[me.language]}</span>
+          <div className="row">
             {!audioEnabled && (
               <button type="button" className="btn btn--primary btn--small" onClick={enableAudio}>
                 Enable audio
@@ -799,7 +838,7 @@ function RoomInner() {
                   role="menuitem"
                   onClick={(e) => {
                     e.currentTarget.closest('details')?.removeAttribute('open');
-                    scrollToId('room-people');
+                    peopleRef.current?.showModal();
                   }}
                 >
                   People
@@ -809,7 +848,7 @@ function RoomInner() {
                   role="menuitem"
                   onClick={(e) => {
                     e.currentTarget.closest('details')?.removeAttribute('open');
-                    scrollToId('room-requests');
+                    tasksRef.current?.showModal();
                   }}
                 >
                   Requests
@@ -841,6 +880,114 @@ function RoomInner() {
           )}
         </div>
 
+        <details className="room-recap">
+          <summary>Catch me up</summary>
+          {me.language !== 'en' && (
+            <div className="row" role="group" aria-label="Recap language" style={{ marginTop: 12 }}>
+              <button
+                type="button"
+                className={`btn btn--small ${recapPref === 'en' ? 'btn--primary' : 'btn--ghost'}`}
+                aria-pressed={recapPref === 'en'}
+                onClick={() => changeRecapPref('en')}
+              >
+                English recap
+              </button>
+              <button
+                type="button"
+                className={`btn btn--small ${recapPref === 'self' ? 'btn--primary' : 'btn--ghost'}`}
+                aria-pressed={recapPref === 'self'}
+                onClick={() => changeRecapPref('self')}
+              >
+                {LANGUAGE_NAMES[me.language]} recap
+              </button>
+            </div>
+          )}
+          <button
+            type="button"
+            className="catchup"
+            disabled={summaryState.loading}
+            onClick={() => void runCatchup()}
+          >
+            {summaryState.loading
+              ? 'Summarising the last 30 minutes…'
+              : 'Catch me up on the last 30 minutes'}
+          </button>
+          {summaryState.error && (
+            <p className="catchup__error" role="alert">
+              {summaryState.error}
+            </p>
+          )}
+          {summaryState.summary &&
+            (() => {
+              const summary = summaryState.summary;
+              const meta = summaryMeta(summary, LANGUAGE_NAMES[summary.language as Language]);
+              return (
+                <section className="summary-card" aria-label="Catch-up summary" aria-live="polite">
+                  <header className="summary-card__head">
+                    <div>
+                      <p className="task__label">Catch-up · last {summary.windowMinutes} minutes</p>
+                      <p className="summary-card__meta muted">
+                        {meta.languageLabel} · {meta.sourceCountLabel} · {meta.cacheLabel}
+                        {summary.language === 'en' && me.language !== 'en' && recapPref === 'self'
+                          ? ' · Showing English recap'
+                          : ''}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn--primary btn--small icontext"
+                      disabled={summaryState.audioLoading}
+                      onClick={() => void playSummary()}
+                    >
+                      <PlayIcon width={13} height={13} /> {summaryAudioButtonLabel(summaryState)}
+                    </button>
+                  </header>
+
+                  <div className="summary-card__text">
+                    {summaryLines(summary.text).map((line, index) =>
+                      line.length === 0 ? (
+                        <span key={index} className="summary-card__gap" aria-hidden />
+                      ) : index === 0 ? (
+                        <h2 key={index} className="summary-card__title">
+                          {line}
+                        </h2>
+                      ) : (
+                        <p key={index}>{line}</p>
+                      ),
+                    )}
+                  </div>
+
+                  {summaryState.audioUrl && (
+                    <audio
+                      ref={audioRef}
+                      className="summary-card__audio"
+                      controls
+                      src={summaryState.audioUrl}
+                      onPlay={() => queueRef.current?.pause()}
+                      onPause={() => queueRef.current?.resume()}
+                      onEnded={() => queueRef.current?.resume()}
+                    />
+                  )}
+                  {summaryState.audioError && (
+                    <p className="catchup__error" role="alert">
+                      {summaryState.audioError}{' '}
+                      {summaryHasRetry(summaryState) && (
+                        <button
+                          type="button"
+                          className="linkbtn"
+                          onClick={() => void playSummary()}
+                        >
+                          Retry audio
+                        </button>
+                      )}
+                    </p>
+                  )}
+                </section>
+              );
+            })()}
+        </details>
+      </aside>
+      <div className="room-main">
         {(connectionNote || error) && (
           <p className="muted" role={error ? 'alert' : 'status'}>
             {error || connectionNote}
@@ -885,130 +1032,6 @@ function RoomInner() {
             </button>
           </p>
         ))}
-
-        <div className="searchbox" style={{ marginTop: 14 }}>
-          <input
-            ref={searchRef}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search messages"
-            aria-label="Search messages"
-          />
-          {query && (
-            <button type="button" className="linkbtn" onClick={() => setQuery('')}>
-              Clear search
-            </button>
-          )}
-        </div>
-
-        {me.language !== 'en' && (
-          <div className="row" role="group" aria-label="Recap language" style={{ marginTop: 12 }}>
-            <button
-              type="button"
-              className={`btn btn--small ${recapPref === 'en' ? 'btn--primary' : 'btn--ghost'}`}
-              aria-pressed={recapPref === 'en'}
-              onClick={() => changeRecapPref('en')}
-            >
-              English recap
-            </button>
-            <button
-              type="button"
-              className={`btn btn--small ${recapPref === 'self' ? 'btn--primary' : 'btn--ghost'}`}
-              aria-pressed={recapPref === 'self'}
-              onClick={() => changeRecapPref('self')}
-            >
-              {LANGUAGE_NAMES[me.language]} recap
-            </button>
-          </div>
-        )}
-        <button
-          type="button"
-          className="catchup"
-          disabled={summaryState.loading}
-          onClick={() => void runCatchup()}
-        >
-          {summaryState.loading
-            ? 'Summarising the last 30 minutes…'
-            : 'Catch me up on the last 30 minutes'}
-        </button>
-        {summaryState.error && (
-          <p className="catchup__error" role="alert">
-            {summaryState.error}
-          </p>
-        )}
-        {summaryState.summary &&
-          (() => {
-            const summary = summaryState.summary;
-            const meta = summaryMeta(summary, LANGUAGE_NAMES[summary.language as Language]);
-            return (
-              <section className="summary-card" aria-label="Catch-up summary" aria-live="polite">
-                <header className="summary-card__head">
-                  <div>
-                    <p className="task__label">Catch-up · last {summary.windowMinutes} minutes</p>
-                    <p className="summary-card__meta muted">
-                      {meta.languageLabel} · {meta.sourceCountLabel} · {meta.cacheLabel}
-                      {summary.language === 'en' && me.language !== 'en' && recapPref === 'self'
-                        ? ' · Showing English recap'
-                        : ''}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn--primary btn--small icontext"
-                    disabled={summaryState.audioLoading}
-                    onClick={() => void playSummary()}
-                  >
-                    <PlayIcon width={13} height={13} /> {summaryAudioButtonLabel(summaryState)}
-                  </button>
-                </header>
-
-                <div className="summary-card__text">
-                  {summaryLines(summary.text).map((line, index) =>
-                    line.length === 0 ? (
-                      <span key={index} className="summary-card__gap" aria-hidden />
-                    ) : index === 0 ? (
-                      <h2 key={index} className="summary-card__title">
-                        {line}
-                      </h2>
-                    ) : (
-                      <p key={index}>{line}</p>
-                    ),
-                  )}
-                </div>
-
-                {summaryState.audioUrl && (
-                  <audio
-                    ref={audioRef}
-                    className="summary-card__audio"
-                    controls
-                    src={summaryState.audioUrl}
-                    onPlay={() => queueRef.current?.pause()}
-                    onPause={() => queueRef.current?.resume()}
-                    onEnded={() => queueRef.current?.resume()}
-                  />
-                )}
-                {summaryState.audioError && (
-                  <p className="catchup__error" role="alert">
-                    {summaryState.audioError}{' '}
-                    {summaryHasRetry(summaryState) && (
-                      <button type="button" className="linkbtn" onClick={() => void playSummary()}>
-                        Retry audio
-                      </button>
-                    )}
-                  </p>
-                )}
-              </section>
-            );
-          })()}
-
-        <div className="members-mobile" id="room-people">
-          {membersCard}
-        </div>
-
-        {/* task + members stack here on phones; on wide screens they also appear in the right rail via CSS order of .room-shell children */}
-        <div className="room-main__task" id="room-requests">
-          {taskCard}
-        </div>
 
         <div className="feed" ref={feedRef}>
           {visibleMessages.length === 0 ? (
@@ -1081,11 +1104,20 @@ function RoomInner() {
         />
       </div>
 
-      <aside className="rightrail" aria-label="Task and members">
-        {/* On phones the task card also renders in the main column; the rail duplicates it on wide screens only via CSS below */}
-        <div className="rightrail__task">{taskCard}</div>
+      <dialog ref={peopleRef} className="room-dialog" aria-label="People">
+        <form method="dialog">
+          <button className="btn">Close</button>
+        </form>
         {membersCard}
-      </aside>
+      </dialog>
+      <dialog ref={tasksRef} className="room-dialog" aria-label="Tasks">
+        <form method="dialog">
+          <h2>Tasks</h2>
+          <button className="btn">Close</button>
+        </form>
+        {error && <p role="alert">{error}</p>}
+        {tasks.length ? tasks.map(taskCard) : <p>No open tasks.</p>}
+      </dialog>
     </div>
   );
 }

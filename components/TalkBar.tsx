@@ -1,10 +1,10 @@
-"use client";
+'use client';
 
-import { useEffect, useRef, useState } from "react";
-import { MicIcon, XIcon } from "@/components/Icons";
-import { transport } from "@/lib/transport";
-import { uid } from "@/lib/profile";
-import type { Member } from "@/lib/types";
+import { useEffect, useRef, useState } from 'react';
+import { MicIcon, XIcon } from '@/components/Icons';
+import { transport } from '@/lib/transport';
+import { uid } from '@/lib/profile';
+import type { Member } from '@/lib/types';
 
 interface VoiceMeta {
   clientId: string;
@@ -28,19 +28,25 @@ interface Props {
 
 const MAX_SECONDS = 15;
 
-/**
- * Hold-to-talk (MediaRecorder; audio upload arrives with the messaging milestone)
- * plus a typed fallback for no-mic / laptop testing.
- * Cancel: press the Cancel button while recording, or drag pointer off.
- */
-export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, disabled, roomCode, members, onRecordingChange }: Props) {
+// Capture the original pointer so a slide works outside the button too.
+export default function TalkBar({
+  onSendText,
+  onSendVoice,
+  listeningLanguage,
+  disabled,
+  roomCode,
+  members,
+  onRecordingChange,
+}: Props) {
   const [recording, setRecording] = useState(false);
   const [seconds, setSeconds] = useState(0);
-  const [error, setError] = useState("");
-  const [typed, setTyped] = useState("");
-  const [cancelArmed, setCancelArmed] = useState(false);
+  const [error, setError] = useState('');
+  const [typed, setTyped] = useState('');
+  const [locked, setLocked] = useState(false);
+  const [drag, setDrag] = useState(0);
+  const press = useRef<{ id: number; x: number; y: number } | null>(null);
   const [acquiring, setAcquiring] = useState(false);
-  const [heldNote, setHeldNote] = useState("");
+  const [heldNote, setHeldNote] = useState('');
   const [sendFailed, setSendFailed] = useState(false);
   const [retrying, setRetrying] = useState(false);
 
@@ -50,7 +56,12 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, di
   const cancelRef = useRef(false);
   const turnTokenRef = useRef<number | null>(null);
   const clientIdRef = useRef<string | null>(null);
-  const pendingRef = useRef<{ audio: Blob; duration: number; clientId: string; turnToken: number | null } | null>(null);
+  const pendingRef = useRef<{
+    audio: Blob;
+    duration: number;
+    clientId: string;
+    turnToken: number | null;
+  } | null>(null);
   const releasedWhileAcquiringRef = useRef(false);
   const startInFlightRef = useRef(false);
   const roomCodeRef = useRef(roomCode);
@@ -65,28 +76,45 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, di
     recorderRef.current = null;
     setRecording(false);
     onRecordingChange?.(false);
-    setCancelArmed(false);
+    press.current = null;
+    setLocked(false);
+    setDrag(0);
   };
 
-  useEffect(() => cleanup, []); // stop mic on unmount
+  useEffect(
+    () => () => {
+      if (recorderRef.current) recorderRef.current.onstop = null;
+      cleanup();
+    },
+    [],
+  ); // stop mic on unmount
 
   // If unmounted while holding the floor without sending, give it back.
-  useEffect(() => () => {
-    releasedWhileAcquiringRef.current = true;
-    const code = roomCodeRef.current;
-    if (code && turnTokenRef.current !== null) {
-      void transport.cancelFloor(code, turnTokenRef.current).catch(() => {});
-    }
-  }, []);
+  useEffect(
+    () => () => {
+      releasedWhileAcquiringRef.current = true;
+      const code = roomCodeRef.current;
+      if (code && turnTokenRef.current !== null) {
+        void transport.cancelFloor(code, turnTokenRef.current).catch(() => {});
+      }
+    },
+    [],
+  );
 
-  const holderName = (memberId: string) => members?.find((m) => m.id === memberId)?.name ?? "Someone";
+  const holderName = (memberId: string) =>
+    members?.find((m) => m.id === memberId)?.name ?? 'Someone';
 
   const clearTurn = () => {
     turnTokenRef.current = null;
     clientIdRef.current = null;
   };
 
-  const sendVoice = async (audio: Blob, duration: number, clientId: string, turnToken: number | null) => {
+  const sendVoice = async (
+    audio: Blob,
+    duration: number,
+    clientId: string,
+    turnToken: number | null,
+  ) => {
     try {
       await onSendVoice(audio, duration, {
         clientId,
@@ -109,8 +137,9 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, di
     // lease, no new mic request, and no reset of the first attempt's release.
     if (disabled || recording || startInFlightRef.current) return;
     startInFlightRef.current = true;
-    setError("");
-    setHeldNote("");
+    releasedWhileAcquiringRef.current = false;
+    setError('');
+    setHeldNote('');
     setSendFailed(false);
     pendingRef.current = null;
     cancelRef.current = false;
@@ -118,10 +147,10 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, di
     let turnToken: number | null = null;
     if (roomCode) {
       setAcquiring(true);
-      releasedWhileAcquiringRef.current = false;
+
       try {
         const res = await transport.acquireFloor(roomCode);
-        if ("held" in res) {
+        if ('held' in res) {
           startInFlightRef.current = false;
           setHeldNote(`${holderName(res.holderMemberId)} is speaking`);
           return;
@@ -129,7 +158,7 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, di
         turnToken = res.turnToken;
       } catch {
         startInFlightRef.current = false;
-        setError("Could not take the floor. Please try again.");
+        setError('Could not take the floor. Please try again.');
         return;
       } finally {
         setAcquiring(false);
@@ -152,7 +181,8 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, di
         // carries this attempt's token, so a newer turn is never cleared.
         startInFlightRef.current = false;
         stream.getTracks().forEach((t) => t.stop());
-        if (roomCode && turnToken !== null) void transport.cancelFloor(roomCode, turnToken).catch(() => {});
+        if (roomCode && turnToken !== null)
+          void transport.cancelFloor(roomCode, turnToken).catch(() => {});
         clearTurn();
         return;
       }
@@ -167,11 +197,17 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, di
         const clientId = clientIdRef.current ?? uid();
         cleanup();
         if (cancelRef.current) {
-          if (roomCode && token !== null) void transport.cancelFloor(roomCode, token).catch(() => {});
+          if (roomCode && token !== null)
+            void transport.cancelFloor(roomCode, token).catch(() => {});
           clearTurn();
           return;
         }
-        void sendVoice(new Blob(chunks, { type: rec.mimeType }), Math.min(duration, MAX_SECONDS), clientId, token);
+        void sendVoice(
+          new Blob(chunks, { type: rec.mimeType }),
+          Math.min(duration, MAX_SECONDS),
+          clientId,
+          token,
+        );
       };
       recorderRef.current = rec;
       startedAtRef.current = Date.now();
@@ -181,7 +217,7 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, di
       onRecordingChange?.(true);
       rec.start();
       timerRef.current = setInterval(() => {
-        const s = Math.round((Date.now() - startedAtRef.current) / 1000);
+        const s = Math.floor((Date.now() - startedAtRef.current) / 1000);
         setSeconds(Math.min(s, MAX_SECONDS));
         if (s >= MAX_SECONDS) stop(false);
       }, 250);
@@ -191,15 +227,15 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, di
         void transport.cancelFloor(roomCode, turnTokenRef.current).catch(() => {});
       }
       clearTurn();
-      setError("Microphone blocked. You can still listen, respond, and type below.");
+      setError('Microphone blocked. You can still listen, respond, and type below.');
     }
   };
 
   const retrySend = async () => {
     const pending = pendingRef.current;
     if (!pending || retrying) return;
-    setError("");
-    setHeldNote("");
+    setError('');
+    setHeldNote('');
     let turnToken: number | null = pending.turnToken;
     if (roomCode) {
       setRetrying(true);
@@ -210,14 +246,14 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, di
           await transport.cancelFloor(roomCode, pending.turnToken).catch(() => {});
         }
         const res = await transport.acquireFloor(roomCode);
-        if ("held" in res) {
+        if ('held' in res) {
           setHeldNote(`${holderName(res.holderMemberId)} is speaking`);
           return;
         }
         turnToken = res.turnToken;
         turnTokenRef.current = turnToken;
       } catch {
-        setError("Could not take the floor. Please try again.");
+        setError('Could not take the floor. Please try again.');
         return;
       } finally {
         setRetrying(false);
@@ -233,73 +269,162 @@ export default function TalkBar({ onSendText, onSendVoice, listeningLanguage, di
     }
     pendingRef.current = null;
     setSendFailed(false);
-    setError("");
+    setError('');
     clearTurn();
   };
 
   const stop = (cancel: boolean) => {
+    press.current = null;
+    if (startInFlightRef.current) releasedWhileAcquiringRef.current = true;
+    if (recorderRef.current?.state !== 'recording') return;
     cancelRef.current = cancel;
-    if (recorderRef.current?.state === "recording") recorderRef.current.stop();
-    else cleanup();
+    recorderRef.current.stop();
   };
 
   const sendTyped = () => {
     const text = typed.trim();
     if (!text) return;
     onSendText(text);
-    setTyped("");
+    setTyped('');
   };
 
   return (
     <div className="talkbar">
-      {error && <p className="talkbar__error" role="alert">{error}</p>}
-      {heldNote && <p className="talkbar__status" role="status">{heldNote}</p>}
+      {error && (
+        <p className="talkbar__error" role="alert">
+          {error}
+        </p>
+      )}
+      {heldNote && (
+        <p className="talkbar__status" role="status">
+          {heldNote}
+        </p>
+      )}
       {sendFailed && (
         <p className="talkbar__status" role="status">
-          Recording kept.{" "}
-          <button type="button" className="linkbtn" disabled={retrying} onClick={() => void retrySend()}>
-            {retrying ? "Retrying…" : "Retry send"}
-          </button>{" "}
+          Recording kept.{' '}
+          <button
+            type="button"
+            className="linkbtn"
+            disabled={retrying}
+            onClick={() => void retrySend()}
+          >
+            {retrying ? 'Retrying…' : 'Retry send'}
+          </button>{' '}
           <button type="button" className="linkbtn icontext" onClick={discardPending}>
             <XIcon width={13} height={13} /> Discard
           </button>
         </p>
       )}
-      {recording && (
-        <p className="talkbar__status" role="status">
-          <span className="recdot" aria-hidden /> Recording {seconds}/{MAX_SECONDS}s — release to send, slide off to cancel
-          <button type="button" className="linkbtn icontext" onClick={() => stop(true)}><XIcon width={13} height={13} /> Cancel</button>
-        </p>
-      )}
       <div className="talkbar__row">
-        <button
-          type="button"
-          disabled={disabled}
-          className={`talkbtn ${recording ? "talkbtn--recording" : ""} ${cancelArmed ? "talkbtn--cancel" : ""}`}
-          onPointerDown={(e) => { e.preventDefault(); if (!recording) void start(); }}
-          onPointerUp={() => { if (startInFlightRef.current) releasedWhileAcquiringRef.current = true; if (recording) stop(cancelArmed); }}
-          onPointerLeave={() => { if (recording) setCancelArmed(true); }}
-          onPointerEnter={() => setCancelArmed(false)}
-          aria-label="Hold to talk"
-        >
-          {recording ? (cancelArmed ? "Release to cancel" : "Release to send") : acquiring ? "Taking the floor…" : <span className="icontext"><MicIcon width={20} height={20} /> Hold to talk</span>}
-        </button>
+        {locked ? (
+          <>
+            <button type="button" className="btn" onClick={() => stop(true)}>
+              Discard
+            </button>
+            <button type="button" className="talkbtn" onClick={() => stop(false)}>
+              Send voice · {seconds}/{MAX_SECONDS}s
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            disabled={disabled}
+            className={recording ? 'talkbtn talkbtn--recording' : 'talkbtn'}
+            onContextMenu={(e) => e.preventDefault()}
+            onPointerDown={(e) => {
+              if (e.button > 0 || e.isPrimary === false || recording || startInFlightRef.current)
+                return;
+              e.preventDefault();
+              e.currentTarget.setPointerCapture?.(e.pointerId);
+              press.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
+              void start();
+            }}
+            onPointerMove={(e) => {
+              const origin = press.current;
+              if (!origin || origin.id !== e.pointerId) return;
+              const left = origin.x - e.clientX;
+              const up = origin.y - e.clientY;
+              if (left >= 72 && left >= up) stop(true);
+              else if (recording && up >= 64 && up > left) {
+                press.current = null;
+                setLocked(true);
+              } else if (recording) setDrag(Math.max(0, left));
+            }}
+            onPointerUp={(e) => {
+              if (press.current && press.current.id === e.pointerId) stop(false);
+            }}
+            onPointerCancel={() => stop(true)}
+            onLostPointerCapture={(e) => {
+              if (press.current && press.current.id === e.pointerId) stop(true);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') stop(true);
+              if (e.key === ' ' && !e.repeat && !press.current) {
+                e.preventDefault();
+                void start();
+              }
+            }}
+            onKeyUp={(e) => {
+              if (e.key === ' ' && !press.current) stop(false);
+            }}
+            onBlur={() => {
+              if (!press.current && !locked) stop(true);
+            }}
+            aria-label={
+              recording ? 'Release to send, slide left to cancel or up to lock' : 'Hold to talk'
+            }
+          >
+            {recording ? (
+              <>
+                <span className="recdot" aria-hidden /> {seconds}/{MAX_SECONDS}s · Release to send
+                <span
+                  className="talkbtn__hint"
+                  style={{ opacity: 0.78 + Math.min(1, drag / 64) * 0.22 }}
+                >
+                  <span style={{ transform: 'translateX(-' + Math.min(12, drag / 5) + 'px)' }}>
+                    ← Slide to cancel
+                  </span>
+                  <span>↑ Lock</span>
+                </span>
+              </>
+            ) : acquiring ? (
+              'Taking the floor…'
+            ) : (
+              <span className="icontext">
+                <MicIcon width={20} height={20} /> Hold to talk
+              </span>
+            )}
+          </button>
+        )}
       </div>
       {listeningLanguage && (
         <p className="talkbar__listen">You are listening in {listeningLanguage}</p>
       )}
       <form
         className="talkbar__type"
-        onSubmit={(e) => { e.preventDefault(); sendTyped(); }}
+        onSubmit={(e) => {
+          e.preventDefault();
+          sendTyped();
+        }}
       >
         <input
           value={typed}
           onChange={(e) => setTyped(e.target.value)}
-          placeholder="…or type a message"
+          placeholder="Type a message"
           aria-label="Type a message"
           disabled={disabled}
         />
-        <button type="submit" className="btn btn--primary" disabled={!typed.trim() || disabled}>Send</button>
+        <button
+          type="submit"
+          className="btn btn--primary"
+          aria-label="Send"
+          disabled={!typed.trim() || disabled}
+        >
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M3 3 22 12 3 21 6 13 15 12 6 11Z" />
+          </svg>
+        </button>
       </form>
     </div>
   );

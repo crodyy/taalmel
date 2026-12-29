@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { usePathname } from 'next/navigation';
-import { HomeIcon, MicIcon, UserIcon } from '@/components/Icons';
+import { HomeIcon, LogoIcon, UserIcon } from '@/components/Icons';
 import { fetchGuestSessionMe } from '@/lib/api';
 import { roomUrl } from '@/lib/room-resolve';
 
@@ -33,9 +33,10 @@ function RoomTab({ active }: { active: boolean }) {
       href={href}
       className="appnav__item"
       aria-label="Room"
+      title="Room"
       aria-current={active ? 'page' : undefined}
     >
-      <MicIcon width={19} height={19} aria-hidden="true" />
+      <LogoIcon width={19} height={19} aria-hidden="true" />
       <span>Room</span>
     </Link>
   );
@@ -52,6 +53,7 @@ export default function AppNav() {
             href="/"
             className="appnav__item"
             aria-label="Home"
+            title="Home"
             aria-current={isActive(pathname, '/') ? 'page' : undefined}
           >
             <HomeIcon width={19} height={19} aria-hidden="true" />
@@ -66,6 +68,7 @@ export default function AppNav() {
             href="/account"
             className="appnav__item"
             aria-label="Profile"
+            title="Profile"
             aria-current={isActive(pathname, '/account') ? 'page' : undefined}
           >
             <UserIcon width={19} height={19} aria-hidden="true" />

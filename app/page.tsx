@@ -1,8 +1,10 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { PlusIcon, UsersIcon } from '@/components/Icons';
+import { LANGUAGE_NAMES } from '@/lib/types';
 import { useRouter } from 'next/navigation';
-import { loadProfile, rememberRoom } from '@/lib/profile';
+import { loadProfile, loadRecentRooms, rememberRoom } from '@/lib/profile';
 import { transport } from '@/lib/transport';
 import { apiErrorMessage, fetchGuestSessionMe, pingHealth } from '@/lib/api';
 import { extractRoomCode, roomUrl } from '@/lib/room-resolve';
@@ -27,7 +29,7 @@ export default function LobbyPage() {
   const [health, setHealth] = useState<Health>('pending');
   const [slow, setSlow] = useState(false);
   const [gaveUp, setGaveUp] = useState(false);
-  const [readyAnnounced, setReadyAnnounced] = useState(false);
+  const [activeName, setActiveName] = useState('');
   const [activeRoom, setActiveRoom] = useState<string | null>(null);
   const [preview, setPreview] = useState<RoomPreview | null>(null);
   const [previewState, setPreviewState] = useState<'idle' | 'checking' | 'bad'>('idle');
@@ -49,7 +51,6 @@ export default function LobbyPage() {
       if (pingRun.current !== run) return;
       setHealth('ok');
       setGaveUp(false);
-      setReadyAnnounced(true);
     } catch {
       if (pingRun.current !== run) return;
       // Transient retry without overlap for up to 60s, then offer Retry connection.
@@ -73,14 +74,17 @@ export default function LobbyPage() {
       router.replace('/account');
       return;
     }
-    setProfileLang(profile.language);
+    setProfileLang(LANGUAGE_NAMES[profile.language]);
     setReady(true);
     startAt.current = Date.now();
     void checkHealth();
     let active = true;
     fetchGuestSessionMe()
       .then((me) => {
-        if (active) setActiveRoom(me.activeRoomCode ?? null);
+        if (!active) return;
+        setActiveRoom(me.activeRoomCode ?? null);
+        if (me.activeRoomCode)
+          setActiveName(loadRecentRooms().find((r) => r.code === me.activeRoomCode)?.name ?? '');
       })
       .catch(() => {
         if (active) setActiveRoom(null);
@@ -166,25 +170,21 @@ export default function LobbyPage() {
 
   return (
     <div className="entry">
-      <div className="entry__head">
-        <h1>Rooms run on talk, not typing</h1>
-        <p className="entry__sub">Join a room or create one for your crew.</p>
+      <h1>Rooms</h1>
+      <div className="tiles">
+        <button
+          className="tile"
+          aria-expanded={panel === 'create'}
+          onClick={() => toggle('create')}
+        >
+          <PlusIcon width={36} height={36} />
+          <span className="tile__label">Create a room</span>
+        </button>
+        <button className="tile" aria-expanded={panel === 'join'} onClick={() => toggle('join')}>
+          <UsersIcon width={36} height={36} />
+          <span className="tile__label">Join a room</span>
+        </button>
       </div>
-      <div aria-live="polite" className="meta" style={{ minHeight: '1.5em', textAlign: 'center' }}>
-        {readyAnnounced && health === 'ok' ? 'Connected.' : ''}
-      </div>
-
-      {activeRoom && (
-        <section className="card" aria-label="Active room">
-          <h2>You&rsquo;re in room {activeRoom}</h2>
-          <div className="stack">
-            <a href={roomUrl(activeRoom)} className="btn btn--primary">
-              Open room
-            </a>
-          </div>
-        </section>
-      )}
-
       {showWake && (
         <section className="card" role="status">
           <h2>Waking up the server</h2>
@@ -209,28 +209,6 @@ export default function LobbyPage() {
           )}
         </section>
       )}
-
-      <section className="card">
-        <h2>Get started</h2>
-        <div className="row">
-          <button
-            type="button"
-            className="btn btn--primary"
-            aria-expanded={panel === 'create'}
-            onClick={() => toggle('create')}
-          >
-            Create a room
-          </button>
-          <button
-            type="button"
-            className="btn"
-            aria-expanded={panel === 'join'}
-            onClick={() => toggle('join')}
-          >
-            Join with code
-          </button>
-        </div>
-      </section>
 
       {panel === 'create' && (
         <section className="card step" aria-label="Create a room">
@@ -324,9 +302,15 @@ export default function LobbyPage() {
           )}
         </section>
       )}
-      <p className="meta" style={{ textAlign: 'center', marginTop: 24 }}>
-        Private by invite · No login · Works on any phone.
-      </p>
+      {activeRoom && (
+        <section className="active-room">
+          <h2>Active room</h2>
+          <a href={roomUrl(activeRoom)} className="card">
+            <strong>{activeName || 'Open room'}</strong>
+            <span>{activeRoom}</span>
+          </a>
+        </section>
+      )}
     </div>
   );
 }

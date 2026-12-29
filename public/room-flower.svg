@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-102 -102 204 204" fill="none" stroke="#b98230">
+  <circle r="98" stroke-dasharray=".1 9.52" stroke-linecap="round" stroke-width="4"/>
+  <circle r="36"/>
+  <g id="pair">
+    <path id="petal" d="M0 36Q24 57 0 89Q-24 57 0 36Z"/>
+    <use href="#petal" transform="rotate(180)"/>
+  </g>
+  <g id="six">
+    <use href="#pair"/>
+    <use href="#pair" transform="rotate(30)"/>
+    <use href="#pair" transform="rotate(60)"/>
+  </g>
+  <use href="#six" transform="rotate(90)"/>
+</svg>

@@ -199,20 +199,15 @@ export default function MessageItem({
       <CharacterAvatar
         kind={sender?.language ?? message.sourceLanguage}
         variant={message.senderId === me.id ? (meAvatarVariant ?? 'other') : 'other'}
-        size={46}
+        size={38}
       />
       <article className={`message ${own ? 'message--own' : ''}`}>
         <header className="message__head">
           <span className="muted">
-            {sender?.name ?? 'Unknown'}, spoke {LANGUAGE_NAMES[message.sourceLanguage]}
+            {sender?.name ?? 'Unknown'}, {LANGUAGE_NAMES[message.sourceLanguage]}
             {message.duration !== undefined ? ` · ${message.duration}s voice` : ''}
           </span>
-          <time className="muted">
-            {new Date(message.createdAt).toLocaleTimeString([], {
-              hour: '2-digit',
-              minute: '2-digit',
-            })}
-          </time>
+
           <span className={`chip ${chipClass}`}>{chipLabel}</span>
         </header>
 
@@ -222,7 +217,7 @@ export default function MessageItem({
         ) : (
           <>
             <p className="message__text" lang={primaryLanguage}>
-              {primaryText}
+              {primaryText || (message.hasAudio ? 'Voice message' : '')}
             </p>
             {mine && (
               <p className="message__original muted">
@@ -308,6 +303,12 @@ export default function MessageItem({
                 + Create request
               </button>
             )}
+          <time className="muted">
+            {new Date(message.createdAt).toLocaleTimeString([], {
+              hour: '2-digit',
+              minute: '2-digit',
+            })}
+          </time>
         </div>
       </article>
     </div>

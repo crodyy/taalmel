@@ -68,10 +68,13 @@ describe('TalkBar hold-to-talk floor + microphone permission race', () => {
   let getUserMedia: ReturnType<typeof vi.fn>;
 
   const button = () => container.querySelector<HTMLButtonElement>('.talkbtn')!;
-  const pointer = (type: string) =>
-    button().dispatchEvent(new Event(type, { bubbles: true, cancelable: true }));
+  const pointer = (type: string, clientX = 120, clientY = 120) =>
+    button().dispatchEvent(
+      new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY }),
+    );
 
   beforeEach(() => {
+    vi.spyOn(HTMLElement.prototype, 'setPointerCapture').mockImplementation(() => {});
     MockMediaRecorder.instances = [];
     vi.stubGlobal('MediaRecorder', MockMediaRecorder);
     mocks.acquireFloor.mockReset().mockResolvedValue({
@@ -108,7 +111,46 @@ describe('TalkBar hold-to-talk floor + microphone permission race', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it.each(['pointermove', 'pointercancel', 'lostpointercapture'])(
+    'discards on left slide or interruption (%s)',
+    async (type) => {
+      getUserMedia.mockResolvedValue({ getTracks: () => [{ stop: trackStop }] });
+      await act(async () => {
+        pointer('pointerdown');
+      });
+      await act(async () => {
+        pointer(type, 30);
+        pointer('pointerup');
+      });
+      expect(trackStop).toHaveBeenCalledOnce();
+      expect(mocks.cancelFloor).toHaveBeenCalledWith('ABC123', 7);
+      expect(onSendVoice).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([true, false])('locks until explicit send or discard (send=%s)', async (send) => {
+    getUserMedia.mockResolvedValue({ getTracks: () => [{ stop: trackStop }] });
+    await act(async () => {
+      pointer('pointerdown');
+    });
+    await act(async () => {
+      pointer('pointermove', 120, 40);
+    });
+    await act(async () => {
+      pointer('pointerup');
+    });
+    expect(trackStop).not.toHaveBeenCalled();
+    expect(onSendVoice).not.toHaveBeenCalled();
+    await act(async () => {
+      container.querySelectorAll<HTMLButtonElement>('.talkbar__row button')[send ? 1 : 0]!.click();
+    });
+    expect(trackStop).toHaveBeenCalledOnce();
+    expect(onSendVoice).toHaveBeenCalledTimes(send ? 1 : 0);
+    expect(mocks.cancelFloor).toHaveBeenCalledTimes(send ? 0 : 1);
   });
 
   it('release during the microphone permission prompt stops tracks, returns the lease, and never records or sends', async () => {

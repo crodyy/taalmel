@@ -21,18 +21,18 @@ import { fetchGuestSessionMe, previewVoiceAudio } from '@/lib/api';
 import { transport } from '@/lib/transport';
 import { speak } from '@/components/MessageItem';
 import { CharacterAvatar, MicIcon, VolumeIcon } from '@/components/Icons';
-import LanguagePicker, { pickerLabel } from '@/components/LanguagePicker';
-import { GREETINGS } from '@/lib/greetings';
+import LanguagePicker, { LanguageStep, pickerLabel } from '@/components/LanguagePicker';
+import { GREETINGS, nativeName, shortGreeting } from '@/lib/greetings';
 
-type View = 'overview' | 'edit' | 'voice' | 'sound';
+type View = 'language' | 'name' | 'portrait' | 'overview' | 'edit' | 'voice' | 'sound';
 
 export default function AccountPage() {
-  const [view, setView] = useState<View>('overview');
+  const [view, setView] = useState<View | null>(null);
   const [id, setId] = useState('');
   const [name, setName] = useState('');
   const [language, setLanguage] = useState<Language>('hi');
   const [role, setRole] = useState<Role>('volunteer');
-  const [hasProfile, setHasProfile] = useState(false);
+  const [chosen, setChosen] = useState<Language | null>(null);
   const [languageLocked, setLanguageLocked] = useState(false);
   const [activeRoomCode, setActiveRoomCode] = useState<string | null>(null);
   const [roomName, setRoomName] = useState<string | null>(null);
@@ -61,9 +61,10 @@ export default function AccountPage() {
       setName(p.name);
       setLanguage(p.language);
       setRole(p.role);
-      setHasProfile(true);
+      setView('overview');
     } else {
       setId(uid());
+      setView('language');
     }
     setVoicePreset(loadVoicePreset());
     setAvatarVariant(loadAvatarVariant());
@@ -76,11 +77,15 @@ export default function AccountPage() {
         setGuestId(me.guest.id);
         if (me.activeRoomCode) {
           setActiveRoomCode(me.activeRoomCode);
+          if (!p) {
+            setName(me.guest.name || '');
+            setView('overview');
+          }
+          if (me.activeMembership) setLanguage(me.activeMembership.language);
           setLanguageLocked(true);
           const tabMember = loadSession(me.activeRoomCode)?.member;
           if (tabMember) {
             setRoomRole(tabMember.role);
-            if (me.activeMembership) setLanguage(me.activeMembership.language);
           }
           transport
             .previewRoom(me.activeRoomCode)
@@ -114,7 +119,7 @@ export default function AccountPage() {
     const clean = name.trim();
     if (!clean) return;
     saveProfile({ id: id || uid(), name: clean, language, role });
-    setHasProfile(true);
+
     // Sync the name against the actual member when joined.
     if (activeRoomCode) {
       try {
@@ -266,7 +271,8 @@ export default function AccountPage() {
     try {
       if (typeof navigator.share === 'function') {
         await navigator.share({ title: 'My Taalmel crew card', text });
-        return; // cancel returns quietly
+        setShareStatus('Shared');
+        return;
       }
       throw new Error('no-share');
     } catch (err) {
@@ -282,10 +288,29 @@ export default function AccountPage() {
 
   const go = (next: View, isBack = false) => {
     setSaveStatus('');
+    setShareStatus('');
     setBack(isBack);
     setView(next);
   };
 
+  const avatarChoices = (
+    <div className="voicegrid" role="radiogroup" aria-label="Avatar">
+      {(['female', 'male', 'other'] as const).map((variant) => (
+        <button
+          key={variant}
+          type="button"
+          role="radio"
+          aria-checked={avatarVariant === variant}
+          className="voicecard"
+          aria-pressed={avatarVariant === variant}
+          onClick={() => selectAvatar(variant)}
+        >
+          <CharacterAvatar kind={language} variant={variant} size={40} />{' '}
+          {`${avatarVariant === variant ? '✓ ' : ''}${variant === 'female' ? 'Female' : variant === 'male' ? 'Male' : 'Other'}`}
+        </button>
+      ))}
+    </div>
+  );
   const voiceSummary =
     voicePreset === null
       ? 'Not set yet'
@@ -293,43 +318,96 @@ export default function AccountPage() {
 
   return (
     <div className="acct">
+      {view === 'language' && (
+        <LanguageStep
+          language={chosen}
+          openPicker={() => setPickerOpen(true)}
+          onNext={() => go('name')}
+          back={back}
+        />
+      )}
+      {view === 'name' && (
+        <form
+          className="setup step"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (name.trim()) go('portrait');
+          }}
+        >
+          <button type="button" className="linkbtn" onClick={() => go('language', true)}>
+            ‹ Back
+          </button>
+          <h1>What’s your name?</h1>
+          <input
+            className="field"
+            aria-label="Display name"
+            placeholder="Your name"
+            autoComplete="name"
+            maxLength={80}
+            required
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+          <button className="btn btn--primary" disabled={!name.trim()}>
+            Continue
+          </button>
+        </form>
+      )}
+      {view === 'portrait' && (
+        <form className="setup step" onSubmit={(e) => void saveName(e)}>
+          <button type="button" className="linkbtn" onClick={() => go('name', true)}>
+            ‹ Back
+          </button>
+          <CharacterAvatar kind={language} variant={avatarVariant} size={104} />
+          <h1>Choose your avatar</h1>
+          {avatarChoices}
+          <p className="meta">You can choose your translated voice separately in Profile.</p>
+          <button className="btn btn--primary">Continue</button>
+        </form>
+      )}
       {view === 'overview' && (
         <div className="badge-wrap">
-          <div className="lanyard" aria-hidden="true">
-            <i />
-            <i />
-          </div>
           <div
-            className={`badge${badgeSettled ? '' : ' badge--settle'}`}
-            onAnimationEnd={() => setBadgeSettled(true)}
+            className={badgeSettled ? undefined : 'badge--settle'}
+            onAnimationEnd={(event) => {
+              if (event.animationName === 'badge-settle') setBadgeSettled(true);
+            }}
           >
-            <div className="badge__canopy">TAALमेल</div>
-            <div className="badge__body">
-              <div className="badge__face">
-                <CharacterAvatar kind={language} size={80} variant={avatarVariant} />
+            <div className="lanyard" aria-hidden="true">
+              <i />
+              <i />
+            </div>
+            <div className="badge">
+              <div className="badge__canopy">
+                <img src="/logo.png" alt="Taalmel" width={90} height={44} />
               </div>
-              <p className="badge__name" lang={undefined}>
-                {name.trim() || 'Guest'}
-              </p>
-              {roomRole && roomName && (
-                <p className="badge__sub">
-                  {roomRole === 'organizer' ? 'Organizer' : 'Volunteer'} · {roomName}
+              <div className="badge__body">
+                <div className="badge__face">
+                  <CharacterAvatar kind={language} size={80} variant={avatarVariant} />
+                </div>
+                <p className="badge__name">{name.trim() || 'Guest'}</p>
+                {roomRole && roomName && (
+                  <p className="badge__sub">
+                    {roomRole === 'organizer' ? 'Organizer' : 'Volunteer'} · {roomName}
+                  </p>
+                )}
+                <p className="badge__lang" lang={language}>
+                  {shortGreeting(language)} · {nativeName(language)}
                 </p>
-              )}
-              <p className="badge__lang">
-                <span lang={language}>{langLabel}</span>
-                <span>Listening language</span>
-              </p>
+                <p className="badge__caption">
+                  I listen in {LANGUAGE_NAMES[language]}. My crew hears their own language.
+                </p>
+              </div>
             </div>
           </div>
-          <div className="stack" style={{ width: 'min(300px, 80vw)' }}>
-            <button type="button" className="btn btn--primary" onClick={() => go('edit')}>
+          <div className="stack">
+            <button type="button" className="btn btn--primary" onClick={() => void shareCard()}>
+              {shareStatus === 'Shared' ? 'Shared' : 'Share card'}
+            </button>
+            <button type="button" className="linkbtn" onClick={() => go('edit')}>
               Edit profile
             </button>
-            <button type="button" className="linkbtn" onClick={() => void shareCard()}>
-              Share card
-            </button>
-            {shareStatus && (
+            {shareStatus && shareStatus !== 'Shared' && (
               <p className="meta" role="status" style={{ textAlign: 'center' }}>
                 {shareStatus}
               </p>
@@ -373,16 +451,7 @@ export default function AccountPage() {
             ‹ Profile
           </button>
           <h1>Edit profile</h1>
-          <p className="meta">
-            Saved in this browser.{hasProfile ? '' : ' Finish setup to continue to Home.'}
-          </p>
-          {!hasProfile && (
-            <div className="stack">
-              <a href="/" className="btn btn--primary">
-                Continue to Home
-              </a>
-            </div>
-          )}
+          <p className="meta">Saved in this browser.</p>
           <form onSubmit={(e) => void saveName(e)}>
             <label>
               Display name
@@ -419,22 +488,7 @@ export default function AccountPage() {
             <p className="meta" style={{ marginTop: 0 }}>
               Choose how you appear on this device. Your avatar and voice are separate.
             </p>
-            <div className="voicegrid" role="radiogroup" aria-label="Avatar">
-              {(['female', 'male', 'other'] as const).map((variant) => (
-                <button
-                  key={variant}
-                  type="button"
-                  role="radio"
-                  aria-checked={avatarVariant === variant}
-                  className="voicecard"
-                  aria-pressed={avatarVariant === variant}
-                  onClick={() => selectAvatar(variant)}
-                >
-                  <CharacterAvatar kind={language} variant={variant} size={40} />{' '}
-                  {`${avatarVariant === variant ? '✓ ' : ''}${variant === 'female' ? 'Female' : variant === 'male' ? 'Male' : 'Other'}`}
-                </button>
-              ))}
-            </div>
+            {avatarChoices}
             <div className="stack">
               <button type="submit" className="btn btn--primary" disabled={!name.trim()}>
                 {activeRoomCode ? 'Save name' : 'Save profile'}
@@ -570,8 +624,11 @@ export default function AccountPage() {
 
       <LanguagePicker
         open={pickerOpen}
-        selected={language}
-        onSelect={(l) => setLanguage(l)}
+        selected={view === 'language' ? chosen : language}
+        onSelect={(l) => {
+          setLanguage(l);
+          setChosen(l);
+        }}
         onClose={() => setPickerOpen(false)}
         title="Listening language"
       />
