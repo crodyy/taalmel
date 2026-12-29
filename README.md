@@ -187,3 +187,9 @@ TEST_DATABASE_URL="postgresql://postgres:***@localhost:5432/taalmel_test?sslmode
 ## Repository guidelines
 
 Short version of [AGENTS.md](AGENTS.md): run commands from the workspace root, keep workstreams separate, use existing components/helpers before adding new ones, and report exact checks, failures, skips, and assumptions. See the [implementation handoff](docs/delivery/HANDOFF.md) for current state and next steps.
+
+## UI preview
+
+![Room with a volunteer request, separate speaking and playback indicators](docs/delivery/entry-room.png)
+
+![Crew profile with hanging badge, listening language, translated voice, recap, and device controls](docs/delivery/profile-settings.png)
