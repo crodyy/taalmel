@@ -22,7 +22,7 @@ import {
   type RoomPreview,
 } from './api';
 import { clearSession, loadSession, saveSession, uid } from './profile';
-import type { Language, Member, RoomState, RoomSummary, Task } from './types';
+import type { BilingualSummary, Language, Member, RoomState, Task } from './types';
 
 export type ConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'disconnected';
 
@@ -89,7 +89,7 @@ export interface Transport {
     input: { text?: string; audio?: Blob; duration?: number; clientId?: string; turnToken?: number },
   ): Promise<RoomState>;
   fetchAudioUrl(code: string, messageId: string, kind: 'original' | Language): Promise<string>;
-  summarize(code: string, recapLanguage?: 'en' | 'self'): Promise<RoomSummary>;
+  summarize(code: string): Promise<BilingualSummary>;
   fetchSummaryAudio(code: string, summaryId: string): Promise<Blob>;
   updateTask(code: string, task: Task): Promise<RoomState>;
   createTask(
@@ -480,7 +480,7 @@ class RealTransport implements Transport {
     return URL.createObjectURL(blob);
   }
 
-  async summarize(code: string, recapLanguage?: 'en' | 'self'): Promise<RoomSummary> {
+  async summarize(code: string): Promise<BilingualSummary> {
     const normalized = normalizeCode(code);
     const session = loadSession(normalized);
     if (!session) {
@@ -490,7 +490,7 @@ class RealTransport implements Transport {
         'Your session for this channel is missing. Please join again.',
       );
     }
-    return summarizeRoom(normalized, session.token, recapLanguage);
+    return summarizeRoom(normalized, session.token);
   }
 
   async fetchSummaryAudio(code: string, summaryId: string): Promise<Blob> {

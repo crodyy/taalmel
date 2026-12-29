@@ -133,7 +133,7 @@ describe('release candidate: server roles, voice preset, recap toggle', () => {
     }
   });
 
-  it('recap toggle serves English on request while default stays the listener language', async () => {
+  it('one summarize request returns both the English canonical and the native translation', async () => {
     const mock = createMockSarvamClient({ completionsV2: summaryCompletions() });
     const { app, service } = createTestContext({}, { sarvamClient: mock.client });
     try {
@@ -155,14 +155,23 @@ describe('release candidate: server roles, voice preset, recap toggle', () => {
       mock.completionsV2.mockClear();
       mock.translate.mockClear();
 
-      const english = await service.summarize(code, hindi.token, 'en');
-      expect(english.language).toBe('en');
-      expect(english.text).toContain('Crew catch-up');
-
-      const own = await service.summarize(code, hindi.token, 'self');
-      expect(own.language).toBe('hi');
-      expect(own.text).toContain('[hi-IN]');
+      const bilingual = await service.summarize(code, hindi.token);
+      expect(bilingual.english.language).toBe('en');
+      expect(bilingual.english.text).toContain('Crew catch-up');
+      expect(bilingual.native?.language).toBe('hi');
+      expect(bilingual.native?.text).toContain('[hi-IN]');
+      expect(bilingual.native?.summaryId).not.toBe(bilingual.english.summaryId);
+      // English generated once; Hindi is a translation of that exact text.
       expect(mock.completionsV2).toHaveBeenCalledTimes(1);
+      expect(mock.translate).toHaveBeenCalledTimes(1);
+
+      const again = await service.summarize(code, hindi.token);
+      expect(again.english.cached).toBe(true);
+      expect(again.native?.cached).toBe(true);
+      expect(again.english.summaryId).toBe(bilingual.english.summaryId);
+      expect(again.native?.summaryId).toBe(bilingual.native?.summaryId);
+      expect(mock.completionsV2).toHaveBeenCalledTimes(1);
+      expect(mock.translate).toHaveBeenCalledTimes(1);
     } finally {
       await app.close();
     }

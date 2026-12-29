@@ -14,6 +14,11 @@ interface JoinBody {
   token?: string;
 }
 
+interface BilingualBody {
+  english: SummaryBody;
+  native: SummaryBody | null;
+}
+
 interface SummaryBody {
   summaryId: string;
   language: string;
@@ -125,7 +130,7 @@ async function summarize(
   code: string,
   token: string,
   payload?: Record<string, unknown>,
-): Promise<SummaryBody> {
+): Promise<BilingualBody> {
   const response = await app.inject({
     method: 'POST',
     url: `/api/v1/rooms/${code}/summary`,
@@ -133,7 +138,7 @@ async function summarize(
     ...(payload !== undefined ? { payload } : {}),
   });
   expect(response.statusCode).toBe(200);
-  return response.json<SummaryBody>();
+  return response.json<BilingualBody>();
 }
 
 function clearSarvamMock(mock: MockSarvamClient): void {
@@ -182,7 +187,7 @@ describe('POST /api/v1/rooms/:code/summary', () => {
       const hindi = await joinMember(app, code, { name: 'Riya', language: 'hi' });
 
       const first = await summarize(app, code, hindi.token);
-      expect(first).toMatchObject({
+      expect(first.native).toMatchObject({
         language: 'hi',
         windowMinutes: 30,
         sourceMessageCount: 0,
@@ -190,14 +195,17 @@ describe('POST /api/v1/rooms/:code/summary', () => {
         audioReady: false,
         cached: false,
       });
-      expect(first.text).toContain('30');
+      expect(first.english).toMatchObject({ language: 'en', sourceMessageCount: 0 });
+      expect(first.native?.text).toContain('30');
       expect(mock.completionsV2).not.toHaveBeenCalled();
       expect(mock.translate).not.toHaveBeenCalled();
       expect(mock.convert).not.toHaveBeenCalled();
 
       const second = await summarize(app, code, hindi.token);
-      expect(second.summaryId).toBe(first.summaryId);
-      expect(second.cached).toBe(true);
+      expect(second.native?.summaryId).toBe(first.native?.summaryId);
+      expect(second.english.summaryId).toBe(first.english.summaryId);
+      expect(second.native?.cached).toBe(true);
+      expect(second.english.cached).toBe(true);
       expect(mock.completionsV2).not.toHaveBeenCalled();
     } finally {
       await app.close();
@@ -215,7 +223,8 @@ describe('POST /api/v1/rooms/:code/summary', () => {
 
       const result = await summarize(app, code, hindi.token, { language: 'en' });
 
-      expect(result.language).toBe('hi');
+      expect(result.native?.language).toBe('hi');
+      expect(result.english.language).toBe('en');
       expect(mock.translate).toHaveBeenCalledTimes(1);
       expect(mock.translate.mock.calls[0]?.[0]).toMatchObject({
         source_language_code: 'en-IN',
@@ -223,11 +232,11 @@ describe('POST /api/v1/rooms/:code/summary', () => {
         model: 'sarvam-translate:v1',
         mode: 'formal',
       });
-      expect(result.text).toContain('[hi-IN]');
-      expect(result.sourceMessageCount).toBe(1);
-      expect(result.sourceMessageIds).toHaveLength(1);
-      expect(result.audioReady).toBe(false);
-      expect(result.cached).toBe(false);
+      expect(result.native?.text).toContain('[hi-IN]');
+      expect(result.native?.sourceMessageCount).toBe(1);
+      expect(result.native?.sourceMessageIds).toHaveLength(1);
+      expect(result.native?.audioReady).toBe(false);
+      expect(result.native?.cached).toBe(false);
     } finally {
       await app.close();
     }
@@ -247,7 +256,8 @@ describe('POST /api/v1/rooms/:code/summary', () => {
 
       const result = await summarize(app, code, english.token);
 
-      expect(result.language).toBe('en');
+      expect(result.english.language).toBe('en');
+      expect(result.native).toBeNull();
       expect(mock.translate).not.toHaveBeenCalled();
       expect(mock.completionsV2).toHaveBeenCalledTimes(1);
       const request = mock.completionsV2.mock.calls[0]?.[0] as {
@@ -260,9 +270,9 @@ describe('POST /api/v1/rooms/:code/summary', () => {
       expect(userPrompt).toContain('Stage decoration must finish by 5pm.');
       expect(userPrompt).toContain('Riya');
       expect(userPrompt).toContain('Asha');
-      expect(result.text).toContain('Crew catch-up');
-      expect(result.text).toContain('Summary of the last 30 minutes');
-      expect(result.sourceMessageIds).toHaveLength(2);
+      expect(result.english.text).toContain('Crew catch-up');
+      expect(result.english.text).toContain('Summary of the last 30 minutes');
+      expect(result.english.sourceMessageIds).toHaveLength(2);
     } finally {
       await app.close();
     }
@@ -293,11 +303,11 @@ describe('POST /api/v1/rooms/:code/summary', () => {
 
       expect(mock.completionsV2).not.toHaveBeenCalled();
       expect(mock.translate).not.toHaveBeenCalled();
-      expect(result.sourceMessageCount).toBe(0);
-      expect(result.text).toContain('Main gate volunteers at Main gate');
-      expect(result.text).toContain('0 of 2 positions accepted, 2 pending');
-      expect(result.text).not.toContain('Private draft plan');
-      expect(result.text).not.toContain('Secret room');
+      expect(result.english.sourceMessageCount).toBe(0);
+      expect(result.english.text).toContain('Main gate volunteers at Main gate');
+      expect(result.english.text).toContain('0 of 2 positions accepted, 2 pending');
+      expect(result.english.text).not.toContain('Private draft plan');
+      expect(result.english.text).not.toContain('Secret room');
 
       await app.inject({
         method: 'PATCH',
@@ -306,8 +316,8 @@ describe('POST /api/v1/rooms/:code/summary', () => {
         payload: { status: 'cancelled' },
       });
       const afterCancel = await summarize(app, code, organizer.token);
-      expect(afterCancel.cached).toBe(false);
-      expect(afterCancel.text).not.toContain('Main gate volunteers');
+      expect(afterCancel.english.cached).toBe(false);
+      expect(afterCancel.english.text).not.toContain('Main gate volunteers');
     } finally {
       await app.close();
     }
@@ -325,34 +335,37 @@ describe('POST /api/v1/rooms/:code/summary', () => {
       clearSarvamMock(mock);
 
       const first = await summarize(app, code, english.token);
-      expect(first.cached).toBe(false);
+      expect(first.english.cached).toBe(false);
+      expect(first.native).toBeNull();
       expect(mock.completionsV2).toHaveBeenCalledTimes(1);
 
       const second = await summarize(app, code, english.token);
-      expect(second.cached).toBe(true);
-      expect(second.summaryId).toBe(first.summaryId);
+      expect(second.english.cached).toBe(true);
+      expect(second.english.summaryId).toBe(first.english.summaryId);
       expect(mock.completionsV2).toHaveBeenCalledTimes(1);
 
       const hindiSummary = await summarize(app, code, hindi.token);
-      expect(hindiSummary.language).toBe('hi');
-      expect(hindiSummary.cached).toBe(false);
-      expect(hindiSummary.summaryId).not.toBe(first.summaryId);
+      expect(hindiSummary.native?.language).toBe('hi');
+      expect(hindiSummary.native?.cached).toBe(false);
+      expect(hindiSummary.native?.summaryId).not.toBe(first.english.summaryId);
+      expect(hindiSummary.english.summaryId).toBe(first.english.summaryId);
       // Canonical English is generated once and shared; Hindi only translates.
       expect(mock.completionsV2).toHaveBeenCalledTimes(1);
       expect(mock.translate).toHaveBeenCalledTimes(1);
-      expect(hindiSummary.text).toContain('[hi-IN]');
+      expect(hindiSummary.native?.text).toContain('[hi-IN]');
 
       // Each language has its own cached entry, off the shared canonical.
       const hindiCached = await summarize(app, code, hindi.token);
-      expect(hindiCached.cached).toBe(true);
-      expect(hindiCached.summaryId).toBe(hindiSummary.summaryId);
+      expect(hindiCached.native?.cached).toBe(true);
+      expect(hindiCached.native?.summaryId).toBe(hindiSummary.native?.summaryId);
+      expect(hindiCached.english.cached).toBe(true);
 
       await sendMessage(app, code, hindi.token, 'मुख्य द्वार पर दो स्वयंसेवक चाहिए।');
       clearSarvamMock(mock);
       const afterMessage = await summarize(app, code, english.token);
-      expect(afterMessage.cached).toBe(false);
-      expect(afterMessage.summaryId).toBe(first.summaryId);
-      expect(afterMessage.sourceMessageCount).toBe(2);
+      expect(afterMessage.english.cached).toBe(false);
+      expect(afterMessage.english.summaryId).toBe(first.english.summaryId);
+      expect(afterMessage.english.sourceMessageCount).toBe(2);
       expect(mock.completionsV2).toHaveBeenCalledTimes(1);
     } finally {
       await app.close();
@@ -376,13 +389,13 @@ describe('POST /api/v1/rooms/:code/summary', () => {
       clearSarvamMock(mock);
 
       const first = await summarize(app, code, organizer.token);
-      const firstAudio = await requestAudio(app, code, organizer.token, first.summaryId);
+      const firstAudio = await requestAudio(app, code, organizer.token, first.english.summaryId);
       expect(firstAudio.statusCode).toBe(200);
       expect(mock.convert).toHaveBeenCalledTimes(1);
 
       const withAudio = await summarize(app, code, organizer.token);
-      expect(withAudio.cached).toBe(true);
-      expect(withAudio.audioReady).toBe(true);
+      expect(withAudio.english.cached).toBe(true);
+      expect(withAudio.english.audioReady).toBe(true);
 
       const accepted = await app.inject({
         method: 'POST',
@@ -393,12 +406,12 @@ describe('POST /api/v1/rooms/:code/summary', () => {
       expect(accepted.statusCode).toBe(200);
 
       const afterAccept = await summarize(app, code, organizer.token);
-      expect(afterAccept.cached).toBe(false);
-      expect(afterAccept.audioReady).toBe(false);
-      expect(afterAccept.text).toContain('Ravi has accepted.');
+      expect(afterAccept.english.cached).toBe(false);
+      expect(afterAccept.english.audioReady).toBe(false);
+      expect(afterAccept.english.text).toContain('Ravi has accepted.');
       expect(mock.completionsV2).toHaveBeenCalledTimes(2);
 
-      const secondAudio = await requestAudio(app, code, organizer.token, afterAccept.summaryId);
+      const secondAudio = await requestAudio(app, code, organizer.token, afterAccept.english.summaryId);
       expect(secondAudio.statusCode).toBe(200);
       expect(mock.convert).toHaveBeenCalledTimes(2);
     } finally {
@@ -419,7 +432,7 @@ describe('POST /api/v1/rooms/:code/summaries/:summaryId/audio', () => {
       clearSarvamMock(mock);
       const summary = await summarize(app, code, english.token);
 
-      const audioResponse = await requestAudio(app, code, english.token, summary.summaryId);
+      const audioResponse = await requestAudio(app, code, english.token, summary.english.summaryId);
       expect(audioResponse.statusCode).toBe(200);
       expect(audioResponse.headers['content-type']).toContain('audio/wav');
       expect(audioResponse.rawPayload.equals(Buffer.from('RIFF-test-wav'))).toBe(true);
@@ -431,19 +444,19 @@ describe('POST /api/v1/rooms/:code/summaries/:summaryId/audio', () => {
         output_audio_codec: 'wav',
       });
 
-      const cachedAudio = await requestAudio(app, code, english.token, summary.summaryId);
+      const cachedAudio = await requestAudio(app, code, english.token, summary.english.summaryId);
       expect(cachedAudio.statusCode).toBe(200);
       expect(cachedAudio.rawPayload.equals(Buffer.from('RIFF-test-wav'))).toBe(true);
       expect(mock.convert).toHaveBeenCalledTimes(1);
 
       const cachedSummary = await summarize(app, code, english.token);
-      expect(cachedSummary.audioReady).toBe(true);
+      expect(cachedSummary.english.audioReady).toBe(true);
     } finally {
       await app.close();
     }
   });
 
-  it('synthesizes language-specific audio and rejects mismatched summary languages', async () => {
+  it('allows any room member to play the canonical English summary audio', async () => {
     const mock = createMockSarvamClient({ completionsV2: summaryCompletions() });
     const { app } = createTestContext({}, { sarvamClient: mock.client });
 
@@ -451,36 +464,71 @@ describe('POST /api/v1/rooms/:code/summaries/:summaryId/audio', () => {
       const code = await createRoom(app);
       const english = await joinMember(app, code, { name: 'Asha', language: 'en' });
       const hindi = await joinMember(app, code, { name: 'Riya', language: 'hi' });
+      const gujarati = await joinMember(app, code, { name: 'Geeta', language: 'gu' });
       await sendMessage(app, code, hindi.token, 'नमस्ते');
       clearSarvamMock(mock);
-      const englishSummary = await summarize(app, code, english.token);
 
-      const mismatch = await requestAudio(app, code, hindi.token, englishSummary.summaryId);
-      expect(mismatch.statusCode).toBe(403);
-      expect(mismatch.json<{ code: string }>().code).toBe('SUMMARY_LANGUAGE_MISMATCH');
-      expect(mock.convert).not.toHaveBeenCalled();
+      // One bilingual request from the Gujarati member carries both variants.
+      const bilingual = await summarize(app, code, gujarati.token);
+      expect(bilingual.english.language).toBe('en');
+      expect(bilingual.native?.language).toBe('gu');
+      expect(bilingual.native?.summaryId).not.toBe(bilingual.english.summaryId);
+      expect(mock.completionsV2).toHaveBeenCalledTimes(1);
+      expect(mock.translate).toHaveBeenCalledTimes(1);
 
-      const hindiSummary = await summarize(app, code, hindi.token);
-      const hindiAudio = await requestAudio(app, code, hindi.token, hindiSummary.summaryId);
-      expect(hindiAudio.statusCode).toBe(200);
-      expect(hindiAudio.headers['content-type']).toContain('audio/wav');
+      // Gujarati, Hindi and English members can all play the English audio.
+      for (const member of [gujarati, hindi, english]) {
+        const audio = await requestAudio(app, code, member.token, bilingual.english.summaryId);
+        expect(audio.statusCode).toBe(200);
+        expect(audio.headers['content-type']).toContain('audio/wav');
+      }
+      // Synthesized once (English), then served from cache for the others.
+      expect(mock.convert).toHaveBeenCalledTimes(1);
       expect(mock.convert.mock.calls[0]?.[0]).toMatchObject({
         model: 'bulbul:v4-flash',
-        language_code: 'hi-IN',
-        speaker: 'aayan_hi_conversational',
+        language_code: 'en-IN',
+        speaker: 'amelia_en_conversational',
       });
 
-      // Changing listening language invalidates the old summary for audio.
+      // Gujarati member plays their own native summary audio.
+      const gujaratiAudio = await requestAudio(app, code, gujarati.token, bilingual.native?.summaryId ?? '');
+      expect(gujaratiAudio.statusCode).toBe(200);
+      expect(mock.convert.mock.calls[1]?.[0]).toMatchObject({ language_code: 'gu-IN' });
+
+      // ...but not another language's native summary (Hindi).
+      const hindiBilingual = await summarize(app, code, hindi.token);
+      const forbidden = await requestAudio(app, code, gujarati.token, hindiBilingual.native?.summaryId ?? '');
+      expect(forbidden.statusCode).toBe(403);
+      expect(forbidden.json<{ code: string }>().code).toBe('SUMMARY_LANGUAGE_MISMATCH');
+
+      // Non-members cannot access summary audio at all.
+      const outsider = await joinMember(app, await createRoom(app, 'Other Room'), {
+        name: 'Outsider',
+        language: 'gu',
+      });
+      const denied = await requestAudio(app, code, outsider.token, bilingual.english.summaryId);
+      expect(denied.statusCode).toBe(403);
+      expect(denied.json<{ code: string }>().code).toBe('FORBIDDEN');
+      const unauthenticated = await app.inject({
+        method: 'POST',
+        url: `/api/v1/rooms/${code}/summaries/${bilingual.english.summaryId}/audio`,
+      });
+      expect(unauthenticated.statusCode).toBe(401);
+
+      // Changing listening language still invalidates old native summaries,
+      // while the canonical English summary remains playable.
       const updated = await app.inject({
         method: 'PATCH',
-        url: `/api/v1/rooms/${code}/members/${hindi.member.id}`,
-        headers: auth(hindi.token),
-        payload: { language: 'en' },
+        url: `/api/v1/rooms/${code}/members/${gujarati.member.id}`,
+        headers: auth(gujarati.token),
+        payload: { language: 'hi' },
       });
       expect(updated.statusCode).toBe(200);
-      const oldAudio = await requestAudio(app, code, hindi.token, hindiSummary.summaryId);
-      expect(oldAudio.statusCode).toBe(403);
-      expect(oldAudio.json<{ code: string }>().code).toBe('SUMMARY_LANGUAGE_MISMATCH');
+      const oldNative = await requestAudio(app, code, gujarati.token, bilingual.native?.summaryId ?? '');
+      expect(oldNative.statusCode).toBe(403);
+      expect(oldNative.json<{ code: string }>().code).toBe('SUMMARY_LANGUAGE_MISMATCH');
+      const stillEnglish = await requestAudio(app, code, gujarati.token, bilingual.english.summaryId);
+      expect(stillEnglish.statusCode).toBe(200);
     } finally {
       await app.close();
     }
@@ -498,11 +546,11 @@ describe('POST /api/v1/rooms/:code/summaries/:summaryId/audio', () => {
       await sendMessage(app, roomA, memberA.token, 'Hello from room A');
       const summaryA = await summarize(app, roomA, memberA.token);
 
-      const crossRoomCall = await requestAudio(app, roomB, memberB.token, summaryA.summaryId);
+      const crossRoomCall = await requestAudio(app, roomB, memberB.token, summaryA.english.summaryId);
       expect(crossRoomCall.statusCode).toBe(404);
       expect(crossRoomCall.json<{ code: string }>().code).toBe('SUMMARY_NOT_FOUND');
 
-      const wrongRoomToken = await requestAudio(app, roomA, memberB.token, summaryA.summaryId);
+      const wrongRoomToken = await requestAudio(app, roomA, memberB.token, summaryA.english.summaryId);
       expect(wrongRoomToken.statusCode).toBe(403);
       expect(wrongRoomToken.json<{ code: string }>().code).toBe('FORBIDDEN');
 
@@ -565,20 +613,20 @@ describe('POST /api/v1/rooms/:code/summaries/:summaryId/audio', () => {
           request_id: 'req_retry',
         });
       const summary = await summarize(app, code, member.token);
-      expect(summary.text).toContain('Crew catch-up');
+      expect(summary.english.text).toContain('Crew catch-up');
 
-      const failedAudio = await requestAudio(app, code, member.token, summary.summaryId);
+      const failedAudio = await requestAudio(app, code, member.token, summary.english.summaryId);
       expect(failedAudio.statusCode).toBe(502);
       expect(failedAudio.json<{ code: string }>().code).toBe('SARVAM_UNAVAILABLE');
 
       const stillAvailable = await summarize(app, code, member.token);
-      expect(stillAvailable.cached).toBe(true);
-      expect(stillAvailable.summaryId).toBe(summary.summaryId);
-      expect(stillAvailable.text).toBe(summary.text);
-      expect(stillAvailable.audioReady).toBe(false);
+      expect(stillAvailable.english.cached).toBe(true);
+      expect(stillAvailable.english.summaryId).toBe(summary.english.summaryId);
+      expect(stillAvailable.english.text).toBe(summary.english.text);
+      expect(stillAvailable.english.audioReady).toBe(false);
       expect(mock.completionsV2).toHaveBeenCalledTimes(1);
 
-      const retry = await requestAudio(app, code, member.token, summary.summaryId);
+      const retry = await requestAudio(app, code, member.token, summary.english.summaryId);
       expect(retry.statusCode).toBe(200);
       expect(retry.rawPayload.equals(Buffer.from('RIFF-test-wav'))).toBe(true);
       expect(mock.convert).toHaveBeenCalledTimes(2);
@@ -600,19 +648,22 @@ describe('POST /api/v1/rooms/:code/summaries/:summaryId/audio', () => {
       clearSarvamMock(mock);
 
       const en = await summarize(app, code, english.token);
-      expect(en.language).toBe('en');
+      expect(en.english.language).toBe('en');
+      expect(en.native).toBeNull();
       expect(mock.completionsV2).toHaveBeenCalledTimes(1);
       expect(mock.translate).not.toHaveBeenCalled();
 
       const te = await summarize(app, code, telugu.token);
-      expect(te.language).toBe('te');
-      expect(te.text).toContain('[te-IN]');
+      expect(te.native?.language).toBe('te');
+      expect(te.native?.text).toContain('[te-IN]');
+      expect(te.english.summaryId).toBe(en.english.summaryId);
       expect(mock.completionsV2).toHaveBeenCalledTimes(1);
       expect(mock.translate).toHaveBeenCalledTimes(1);
 
       const hi = await summarize(app, code, hindi.token);
-      expect(hi.language).toBe('hi');
-      expect(hi.text).toContain('[hi-IN]');
+      expect(hi.native?.language).toBe('hi');
+      expect(hi.native?.text).toContain('[hi-IN]');
+      expect(hi.english.summaryId).toBe(en.english.summaryId);
       expect(mock.completionsV2).toHaveBeenCalledTimes(1);
       expect(mock.translate).toHaveBeenCalledTimes(2);
 
@@ -620,11 +671,11 @@ describe('POST /api/v1/rooms/:code/summaries/:summaryId/audio', () => {
       const en2 = await summarize(app, code, english.token);
       const te2 = await summarize(app, code, telugu.token);
       const hi2 = await summarize(app, code, hindi.token);
-      expect(en2.cached).toBe(true);
-      expect(te2.cached).toBe(true);
-      expect(hi2.cached).toBe(true);
-      expect(te2.summaryId).toBe(te.summaryId);
-      expect(hi2.summaryId).toBe(hi.summaryId);
+      expect(en2.english.cached).toBe(true);
+      expect(te2.native?.cached).toBe(true);
+      expect(hi2.native?.cached).toBe(true);
+      expect(te2.native?.summaryId).toBe(te.native?.summaryId);
+      expect(hi2.native?.summaryId).toBe(hi.native?.summaryId);
       expect(mock.completionsV2).toHaveBeenCalledTimes(1);
       expect(mock.translate).toHaveBeenCalledTimes(2);
     } finally {
@@ -667,12 +718,12 @@ describe('POST /api/v1/rooms/:code/summaries/:summaryId/audio', () => {
 
       invalid = false;
       const recovered = await summarize(app, code, member.token);
-      expect(recovered.cached).toBe(false);
-      expect(recovered.text).toContain('Crew catch-up');
+      expect(recovered.english.cached).toBe(false);
+      expect(recovered.english.text).toContain('Crew catch-up');
 
       const cached = await summarize(app, code, member.token);
-      expect(cached.cached).toBe(true);
-      expect(cached.summaryId).toBe(recovered.summaryId);
+      expect(cached.english.cached).toBe(true);
+      expect(cached.english.summaryId).toBe(recovered.english.summaryId);
     } finally {
       await app.close();
     }
@@ -690,19 +741,21 @@ describe('POST /api/v1/rooms/:code/summaries/:summaryId/audio', () => {
       clearSarvamMock(mock);
 
       const en = await summarize(app, code, english.token);
-      expect(en.language).toBe('en');
+      expect(en.english.language).toBe('en');
 
       mock.translate.mockRejectedValueOnce(new Error('translate down'));
       const fallback = await summarize(app, code, telugu.token);
-      expect(fallback.language).toBe('en');
-      expect(fallback.text).toBe(en.text);
-      expect(fallback.summaryId).toBe(en.summaryId);
+      expect(fallback.native).toBeNull();
+      expect(fallback.english.language).toBe('en');
+      expect(fallback.english.text).toBe(en.english.text);
+      expect(fallback.english.summaryId).toBe(en.english.summaryId);
 
       // Failure was not cached: the next Telugu request translates successfully.
       const translated = await summarize(app, code, telugu.token);
-      expect(translated.language).toBe('te');
-      expect(translated.text).toContain('[te-IN]');
-      expect(translated.cached).toBe(false);
+      expect(translated.native?.language).toBe('te');
+      expect(translated.native?.text).toContain('[te-IN]');
+      expect(translated.native?.cached).toBe(false);
+      expect(translated.english.summaryId).toBe(en.english.summaryId);
       expect(mock.completionsV2).toHaveBeenCalledTimes(1);
       expect(mock.translate).toHaveBeenCalledTimes(2);
     } finally {

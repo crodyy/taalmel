@@ -1,4 +1,11 @@
-import type { Language, Member, Role, RoomState, RoomSummary, Task } from './types';
+import type {
+  BilingualSummary,
+  Language,
+  Member,
+  Role,
+  RoomState,
+  Task,
+} from './types';
 
 const DEFAULT_API_URL = 'http://localhost:4000';
 
@@ -337,15 +344,12 @@ export function respondTask(
   );
 }
 
-export function summarizeRoom(
-  code: string,
-  token: string,
-  recapLanguage?: 'en' | 'self',
-): Promise<RoomSummary> {
-  return request<RoomSummary>(`/api/v1/rooms/${encodeURIComponent(code)}/summary`, {
+/** One request returns both variants: canonical English + native translation (or null). */
+export function summarizeRoom(code: string, token: string): Promise<BilingualSummary> {
+  return request<BilingualSummary>(`/api/v1/rooms/${encodeURIComponent(code)}/summary`, {
     method: 'POST',
     token,
-    ...(recapLanguage !== undefined ? { body: { recapLanguage } } : {}),
+    body: {},
   });
 }
 

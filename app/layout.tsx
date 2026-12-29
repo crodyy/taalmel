@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Poppins } from 'next/font/google';
 import './globals.css';
 import AppNav from '@/components/AppNav';
+import AppBackground from '@/components/AppBackground';
 
 /**
  * Typeface: Poppins — the closest free match to Google Sans (geometric,
@@ -36,6 +37,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" className={`${sans.variable} ${display.variable}`}>
       <body>
+        <AppBackground />
         <header className="canopy">
           <a className="canopy__brand" href="/" aria-label="Taalmel home">
             <img className="canopy__logo" src="/logo.png" alt="Taalmel" width={1543} height={753} />

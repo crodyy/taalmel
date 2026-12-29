@@ -118,6 +118,27 @@ export const LANGUAGES: { value: Language; label: string }[] = [
   { value: "en", label: "English" },
 ];
 
+/** Bilingual catch-up response: canonical English + native translation (or null). */
+export interface BilingualSummary {
+  english: RoomSummary;
+  native: RoomSummary | null;
+}
+
+/** Native-script label for each language (e.g. Gujarati → ગુજરાતી). */
+export const LANGUAGE_NATIVE_NAMES: Record<Language, string> = {
+  hi: "हिन्दी",
+  bn: "বাংলা",
+  ta: "தமிழ்",
+  te: "తెలుగు",
+  mr: "मराठी",
+  gu: "ગુજરાતી",
+  kn: "ಕನ್ನಡ",
+  ml: "മലയാളം",
+  pa: "ਪੰਜਾਬੀ",
+  or: "ଓଡ଼ିଆ",
+  en: "English",
+};
+
 export const LANGUAGE_NAMES: Record<Language, string> = {
   hi: "Hindi",
   bn: "Bengali",

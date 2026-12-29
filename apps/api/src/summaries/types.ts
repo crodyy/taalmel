@@ -34,6 +34,17 @@ export interface SummaryInvalidInfo {
   attempt: number;
 }
 
+/**
+ * Bilingual catch-up response: the canonical English summary plus its
+ * translation into the viewer's listening language (null when the viewer
+ * listens in English, or when translation failed and may be retried).
+ * Both variants share the same source fingerprint.
+ */
+export interface BilingualSummaryResponse {
+  english: RoomSummaryResponse;
+  native: RoomSummaryResponse | null;
+}
+
 /** Frontend/API wire shape for a room catch-up summary. */
 export interface RoomSummaryResponse {
   summaryId: string;
