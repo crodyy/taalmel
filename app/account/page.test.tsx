@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   fetchGuestSessionMe: vi.fn(),
   load: vi.fn(),
+  previewRoom: vi.fn(),
   updateMember: vi.fn(),
 }));
 
@@ -22,6 +23,7 @@ vi.mock('@/lib/api', () => ({
 vi.mock('@/lib/transport', () => ({
   transport: {
     load: mocks.load,
+    previewRoom: mocks.previewRoom,
     updateMember: mocks.updateMember,
   },
 }));
@@ -48,11 +50,12 @@ async function renderPage(): Promise<void> {
   await flush();
 }
 
-function buttonByText(text: string): HTMLButtonElement {
-  const btn = Array.from(document.querySelectorAll('button')).find((b) =>
+function buttonByText(text: string, index = 0): HTMLButtonElement {
+  const btns = Array.from(document.querySelectorAll('button')).filter((b) =>
     b.textContent?.includes(text),
   );
-  if (!btn) throw new Error(`button not found: ${text}`);
+  const btn = btns[index];
+  if (!btn) throw new Error(`button not found: ${text} [${index}]`);
   return btn;
 }
 
@@ -85,6 +88,7 @@ beforeEach(() => {
     activeMembership: null,
     expiresAt: '2099-01-01T00:00:00.000Z',
   });
+  mocks.previewRoom.mockResolvedValue({ code: 'ABC123', name: 'Main Gate Crew', memberCount: 2 });
 });
 
 afterEach(async () => {
@@ -99,12 +103,17 @@ afterEach(async () => {
 });
 
 describe('Account voice save', () => {
+  async function openVoice(): Promise<void> {
+    await click(buttonByText('Voice & recap'));
+  }
+
   it('does not claim a room save when self is not in the active room', async () => {
     mocks.load.mockResolvedValue({
       members: [{ ...selfMember, id: 'someone-else' }],
     });
     mocks.updateMember.mockResolvedValue(selfMember);
     await renderPage();
+    await openVoice();
 
     await click(buttonByText('Female voice'));
 
@@ -120,6 +129,7 @@ describe('Account voice save', () => {
       voicePreset: member.voicePreset ?? null,
     }));
     await renderPage();
+    await openVoice();
 
     await click(buttonByText('Male voice'));
 
@@ -132,10 +142,35 @@ describe('Account voice save', () => {
   it('reports device-only save honestly when the room update fails', async () => {
     mocks.load.mockRejectedValue(new Error('network down'));
     await renderPage();
+    await openVoice();
 
     await click(buttonByText('Male voice'));
 
     expect(statusText()).toContain('room update failed');
     expect(statusText()).not.toContain('Voice saved for this room.');
+  });
+
+  it('avatar choice never sets a voice preset', async () => {
+    mocks.load.mockResolvedValue({ members: [selfMember] });
+    await renderPage();
+    await click(buttonByText('Edit profile'));
+    await click(buttonByText('Male'));
+
+    expect(mocks.updateMember).not.toHaveBeenCalled();
+    expect(localStorage.getItem('taalmel:voicePreset')).toBeNull();
+    expect(localStorage.getItem('taalmel:avatarVariant')).toBe('male');
+  });
+
+  it('disables Female voice for Punjabi with an honest fallback note', async () => {
+    localStorage.setItem(
+      'taalmel:profile',
+      JSON.stringify({ id: 'guest-1', name: 'Asha', language: 'pa', role: 'volunteer' }),
+    );
+    await renderPage();
+    await openVoice();
+
+    const female = buttonByText('Female voice');
+    expect(female.disabled).toBe(true);
+    expect(document.body.textContent).toContain('Punjabi uses the default voice');
   });
 });

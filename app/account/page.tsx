@@ -1,12 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
-import { LANGUAGES, type Language, type Member, type Role } from "@/lib/types";
+import { useEffect, useRef, useState } from "react";
+import { LANGUAGES, LANGUAGE_NAMES, type Language, type Member, type Role } from "@/lib/types";
 import {
   loadAvatarVariant,
   loadProfile,
   loadRecapLanguage,
+  loadSession,
   loadVoicePreset,
   saveAvatarVariant,
   saveProfile,
@@ -21,49 +21,43 @@ import { fetchGuestSessionMe, previewVoiceAudio } from "@/lib/api";
 import { transport } from "@/lib/transport";
 import { speak } from "@/components/MessageItem";
 import { CharacterAvatar, MicIcon, VolumeIcon } from "@/components/Icons";
+import LanguagePicker, { pickerLabel } from "@/components/LanguagePicker";
+import { GREETINGS } from "@/lib/greetings";
 
-// Derived from the single language list in lib/types.ts ("हिन्दी · Hindi"; English has no separator).
-const LANGS = LANGUAGES.map((l) => {
-  const [script, name] = l.label.split(" · ");
-  return { value: l.value, script: script ?? l.value, name: name ?? script ?? l.value };
-});
-
-const SAMPLE: Record<Language, string> = {
-  hi: "नमस्ते, Taalmel में आपका स्वागत है",
-  bn: "নমস্কার, Taalmel-এ স্বাগতম",
-  ta: "வணக்கம், Taalmel-க்கு வரவேற்கிறோம்",
-  te: "నమస్కారం, Taalmel కు స్వాగతం",
-  mr: "नमस्कार, Taalmel मध्ये स्वागत आहे",
-  gu: "નમસ્કાર, Taalmel માં સ્વાગત છે",
-  kn: "ನಮಸ್ಕಾರ, Taalmel ಗೆ ಸ್ವಾಗತ",
-  ml: "നമസ്കാരം, Taalmel-ലേക്ക് സ്വാഗതം",
-  pa: "ਸਤਿ ਸ੍ਰੀ ਅਕਾਲ, Taalmel ਵਿੱਚ ਸਵਾਗਤ ਹੈ",
-  or: "ନମସ୍କାର, Taalmel କୁ ସ୍ୱାଗତ",
-  en: "Welcome to Taalmel",
-};
+type View = "overview" | "edit" | "voice" | "sound";
 
 export default function AccountPage() {
-  const router = useRouter();
+  const [view, setView] = useState<View>("overview");
   const [id, setId] = useState("");
   const [name, setName] = useState("");
   const [language, setLanguage] = useState<Language>("hi");
   const [role, setRole] = useState<Role>("volunteer");
-  const [saved, setSaved] = useState(false);
-  const [micStatus, setMicStatus] = useState("");
-  const [hasProfileRole, setHasProfileRole] = useState(false);
+  const [hasProfile, setHasProfile] = useState(false);
   const [languageLocked, setLanguageLocked] = useState(false);
   const [activeRoomCode, setActiveRoomCode] = useState<string | null>(null);
+  const [roomName, setRoomName] = useState<string | null>(null);
+  const [roomRole, setRoomRole] = useState<Role | null>(null);
   const [guestId, setGuestId] = useState<string | null>(null);
   const [voicePreset, setVoicePreset] = useState<VoicePreset | null>(null);
   const [voiceStatus, setVoiceStatus] = useState("");
+  const [voiceBusy, setVoiceBusy] = useState(false);
   const [avatarVariant, setAvatarVariant] = useState<AvatarVariant>("other");
   const [recapLanguage, setRecapLanguage] = useState<RecapLanguage>("self");
+  const [micStatus, setMicStatus] = useState("");
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [saveStatus, setSaveStatus] = useState("");
+  const [shareStatus, setShareStatus] = useState("");
+  const [badgeSettled, setBadgeSettled] = useState(false);
+  const previewReq = useRef(0);
+  const previewAudio = useRef<HTMLAudioElement | null>(null);
+  const previewUrl = useRef<string | null>(null);
+  const micCleanup = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     const p = loadProfile();
     if (p) {
       setId(p.id); setName(p.name); setLanguage(p.language); setRole(p.role);
-      setHasProfileRole(true);
+      setHasProfile(true);
     } else {
       setId(uid());
     }
@@ -79,6 +73,20 @@ export default function AccountPage() {
         if (me.activeRoomCode) {
           setActiveRoomCode(me.activeRoomCode);
           setLanguageLocked(true);
+          const tabMember = loadSession(me.activeRoomCode)?.member;
+          if (tabMember) {
+            setRoomRole(tabMember.role);
+            if (me.activeMembership) setLanguage(me.activeMembership.language);
+          }
+          transport
+            .previewRoom(me.activeRoomCode)
+            .then((preview) => {
+              if (active) setRoomName(preview.name);
+            })
+            .catch(() => {});
+        } else {
+          setActiveRoomCode(null);
+          setLanguageLocked(false);
         }
       })
       .catch(() => {
@@ -89,16 +97,35 @@ export default function AccountPage() {
       });
     return () => {
       active = false;
+      micCleanup.current?.();
+      if (previewUrl.current) URL.revokeObjectURL(previewUrl.current);
+      previewAudio.current?.pause();
     };
   }, []);
 
-  const selected = LANGS.find((l) => l.value === language) ?? LANGS[0];
+  const langLabel = LANGUAGES.find((l) => l.value === language)?.label ?? language;
 
-  const save = (e: React.FormEvent) => {
+  const saveName = async (e: React.FormEvent) => {
     e.preventDefault();
-    saveProfile({ id: id || uid(), name: name.trim() || "You", language, role });
-    setSaved(true);
-    window.setTimeout(() => router.push("/"), 350);
+    const clean = name.trim();
+    if (!clean) return;
+    saveProfile({ id: id || uid(), name: clean, language, role });
+    setHasProfile(true);
+    // Sync the name against the actual member when joined.
+    if (activeRoomCode) {
+      try {
+        const session = loadSession(activeRoomCode);
+        if (!session) throw new Error("no session");
+        await transport.updateMember(activeRoomCode, { ...session.member, name: clean });
+        setSaveStatus("Saved.");
+      } catch {
+        setSaveStatus("Saved on this device only — the room update failed.");
+        return; // stay for Retry
+      }
+    } else {
+      setSaveStatus("Saved on this device.");
+    }
+    setView("overview");
   };
 
   const selectVoice = async (preset: VoicePreset) => {
@@ -115,7 +142,6 @@ export default function AccountPage() {
         state.members.find((m) => m.id === selfId) ??
         state.members.find((m) => m.id === loadProfile()?.id);
       if (!self) {
-        // Do not claim a room save that did not happen.
         setVoiceStatus(
           "Saved on this device only — you were not found in the active room, so the room was not updated. Tap the voice again to retry.",
         );
@@ -130,27 +156,66 @@ export default function AccountPage() {
     }
   };
 
-  const selectAvatar = (variant: AvatarVariant) => {
-    setAvatarVariant(variant);
-    saveAvatarVariant(variant);
+  const stopPreview = () => {
+    previewReq.current += 1;
+    previewAudio.current?.pause();
+    previewAudio.current = null;
+    if (previewUrl.current) {
+      URL.revokeObjectURL(previewUrl.current);
+      previewUrl.current = null;
+    }
+    setVoiceBusy(false);
   };
 
   const previewVoice = async () => {
+    if (voiceBusy) {
+      stopPreview();
+      setVoiceStatus("");
+      return;
+    }
     if (voicePreset === null) {
       setVoiceStatus("Choose Male voice or Female voice first, then preview it.");
       return;
     }
+    const req = ++previewReq.current;
+    setVoiceBusy(true);
     setVoiceStatus("Loading Sarvam voice preview…");
     try {
-      const blob = await previewVoiceAudio(language, voicePreset);
-      const url = URL.createObjectURL(blob);
-      const audio = new Audio(url);
-      audio.onended = () => URL.revokeObjectURL(url);
-      await audio.play();
-      setVoiceStatus("");
+      await fetchGuestSessionMe();
     } catch {
-      setVoiceStatus("Sarvam voice preview is unavailable right now. Your voice choice is still saved.");
+      if (req !== previewReq.current) return;
+      setVoiceBusy(false);
+      setVoiceStatus("Join a room to preview your voice.");
+      return;
     }
+    try {
+      const blob = await previewVoiceAudio(language, voicePreset);
+      if (req !== previewReq.current) return;
+      const url = URL.createObjectURL(blob);
+      previewUrl.current = url;
+      const audio = new Audio(url);
+      previewAudio.current = audio;
+      audio.onended = () => {
+        if (req !== previewReq.current) return;
+        URL.revokeObjectURL(url);
+        previewUrl.current = null;
+        previewAudio.current = null;
+        setVoiceBusy(false);
+        setVoiceStatus("");
+      };
+      await audio.play();
+      if (req !== previewReq.current) return;
+      setVoiceStatus("Playing preview… tap Stop to end it early.");
+    } catch {
+      if (req !== previewReq.current) return;
+      setVoiceBusy(false);
+      setVoiceStatus("Sarvam voice preview is unavailable right now. Your voice choice is still saved. Tap Preview voice to retry.");
+    }
+  };
+
+  const selectAvatar = (variant: AvatarVariant) => {
+    setAvatarVariant(variant);
+    saveAvatarVariant(variant);
   };
 
   const selectRecap = (value: RecapLanguage) => {
@@ -159,177 +224,282 @@ export default function AccountPage() {
   };
 
   const testMic = async () => {
-    setMicStatus("Requesting microphone…");
+    setMicStatus("Recording a 2-second local test — speak now. Nothing uploads.");
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const rec = new MediaRecorder(stream);
       const chunks: Blob[] = [];
+      micCleanup.current = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        micCleanup.current = null;
+      };
       rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
       rec.onstop = () => {
         stream.getTracks().forEach((t) => t.stop());
+        micCleanup.current = null;
         const url = URL.createObjectURL(new Blob(chunks, { type: rec.mimeType }));
-        void new Audio(url).play();
-        setMicStatus("Recording played back above — microphone works");
+        const audio = new Audio(url);
+        audio.onended = () => URL.revokeObjectURL(url);
+        void audio.play().catch(() => URL.revokeObjectURL(url));
+        setMicStatus("Recording played back — microphone works.");
       };
       rec.start();
-      setMicStatus("Recording 2 seconds… speak now");
-      window.setTimeout(() => rec.stop(), 2000);
+      window.setTimeout(() => {
+        if (rec.state !== "inactive") rec.stop();
+      }, 2000);
     } catch {
       setMicStatus("Microphone blocked. You can still listen and type in the room.");
     }
   };
 
+  const shareCard = async () => {
+    setShareStatus("");
+    const text = `Taalmel · ${name.trim() || "Guest"} · listens in ${langLabel}`;
+    try {
+      if (typeof navigator.share === "function") {
+        await navigator.share({ title: "My Taalmel crew card", text });
+        return; // cancel returns quietly
+      }
+      throw new Error("no-share");
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") return;
+      try {
+        await navigator.clipboard.writeText(text);
+        setShareStatus("Profile copied.");
+      } catch {
+        setShareStatus("Sharing is unavailable on this device.");
+      }
+    }
+  };
+
+  const go = (next: View) => {
+    setSaveStatus("");
+    setView(next);
+  };
+
+  const voiceSummary = voicePreset === null
+    ? "Not set yet"
+    : `${voicePreset === "male" ? "Male" : "Female"} voice · ${recapLanguage === "en" ? "English recap" : `${LANGUAGE_NAMES[language]} recap`}`;
+
   return (
     <div className="acct">
-      <h1>Choose your language</h1>
-      <p className="muted">Voice languages can be heard. Caption languages are read on screen.</p>
-
-      <div className="acct__layout">
-        <form onSubmit={save}>
-          <label>
-            Listening language
-            <select
-              value={language}
-              onChange={(e) => setLanguage(e.target.value as Language)}
-              aria-label="Listening language"
-              disabled={languageLocked}
-            >
-              {LANGS.map((l) => (
-                <option key={l.value} value={l.value}>
-                  {l.script} · {l.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          {languageLocked && <p className="muted">Locked for this room</p>}
-
-          <label>
-            Display name
-            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Riya" maxLength={80} required />
-          </label>
-          {hasProfileRole && (
-            <p className="muted">
-              Role: {role === "organizer" ? "Organizer" : "Volunteer"} — assigned by the server
-              for your room.
-            </p>
-          )}
-          <p className="muted">A profile on this device — no password or login yet.</p>
-          <div className="stack">
-            <button type="submit" className="btn btn--primary">
-              {saved ? "Saved" : "Save"}
+      {view === "overview" && (
+        <div className="badge-wrap">
+          <div className="lanyard" aria-hidden="true"><i /><i /></div>
+          <div
+            className={`badge${badgeSettled ? "" : " badge--settle"}`}
+            onAnimationEnd={() => setBadgeSettled(true)}
+          >
+            <div className="badge__canopy">TAALमेल</div>
+            <div className="badge__body">
+              <div className="badge__face">
+                <CharacterAvatar kind={language} size={80} variant={avatarVariant} />
+              </div>
+              <p className="badge__name" lang={undefined}>{name.trim() || "Guest"}</p>
+              {roomRole && roomName && (
+                <p className="badge__sub">
+                  {roomRole === "organizer" ? "Organizer" : "Volunteer"} · {roomName}
+                </p>
+              )}
+              <p className="badge__lang">
+                <span lang={language}>{langLabel}</span>
+                <span>Listening language</span>
+              </p>
+            </div>
+          </div>
+          <div className="stack" style={{ width: "min(300px, 80vw)" }}>
+            <button type="button" className="btn btn--primary" onClick={() => go("edit")}>
+              Edit profile
+            </button>
+            <button type="button" className="linkbtn" onClick={() => void shareCard()}>
+              Share card
+            </button>
+            {shareStatus && <p className="meta" role="status" style={{ textAlign: "center" }}>{shareStatus}</p>}
+            {saveStatus && <p className={`savestate${saveStatus === "Saved." ? " savestate--ok" : ""}`} role="status" style={{ textAlign: "center" }}>{saveStatus}</p>}
+          </div>
+          <div className="card" style={{ width: "100%" }}>
+            <button type="button" className="nvrow" onClick={() => go("voice")}>
+              <span className="nvrow__text">
+                <span className="nvrow__title">Voice &amp; recap</span>
+                <span className="nvrow__sub">{voiceSummary}</span>
+              </span>
+              <span className="nvrow__chev" aria-hidden="true">›</span>
+            </button>
+            <button type="button" className="nvrow" onClick={() => go("sound")}>
+              <span className="nvrow__text">
+                <span className="nvrow__title">Sound &amp; microphone</span>
+                <span className="nvrow__sub">Test this device before speaking.</span>
+              </span>
+              <span className="nvrow__chev" aria-hidden="true">›</span>
             </button>
           </div>
-        </form>
+        </div>
+      )}
 
-        <div className="acct__preview">
-          <CharacterAvatar kind={language} variant={avatarVariant} size={170} />
-          <p className="acct__script">{selected.script}</p>
-          <p className="muted" style={{ marginTop: 0 }}>Your character for {selected.name}</p>
-          <div className="row" role="group" aria-label="Avatar" style={{ marginTop: 8 }}>
-            {(["female", "male", "other"] as const).map((variant) => (
-              <button
-                key={variant}
-                type="button"
-                className={`btn btn--small ${avatarVariant === variant ? "btn--primary" : "btn--ghost"}`}
-                aria-pressed={avatarVariant === variant}
-                aria-label={`Avatar: ${variant}`}
-                onClick={() => selectAvatar(variant)}
-              >
-                <CharacterAvatar kind={language} variant={variant} size={28} />{" "}
-                {variant === "other" ? "Other" : variant === "female" ? "Female" : "Male"}
+      {view === "edit" && (
+        <div className="step">
+          <button type="button" className="linkbtn" onClick={() => go("overview")}>‹ Profile</button>
+          <h1>Edit profile</h1>
+          <p className="meta">Saved in this browser.{hasProfile ? "" : " Finish setup to continue to Home."}</p>
+          {!hasProfile && (
+            <div className="stack">
+              <a href="/" className="btn btn--primary">
+                Continue to Home
+              </a>
+            </div>
+          )}
+          <form onSubmit={(e) => void saveName(e)}>
+            <label>
+              Display name
+              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Asha" maxLength={80} required />
+            </label>
+            <label>Listening language</label>
+            {languageLocked ? (
+              <>
+                <p className="meta" lang={language} style={{ fontWeight: 700, color: "var(--ink)" }}>{langLabel}</p>
+                <p className="meta">Locked for this room.</p>
+              </>
+            ) : (
+              <button type="button" className="picker-btn" onClick={() => setPickerOpen(true)}>
+                <CharacterAvatar kind={language} size={32} variant="other" />
+                <span lang={language}>{pickerLabel(language)}</span>
+                <span className="picker-btn__chev" aria-hidden="true">▾</span>
               </button>
-            ))}
-          </div>
-          <p className="muted" style={{ marginTop: 4 }}>
-            Your avatar is separate from your translated voice.
-          </p>
-        </div>
-      </div>
-
-      <section className="acct__checks" aria-label="My translated voice">
-        <h2 style={{ marginBottom: 4 }}>My translated voice</h2>
-        <p className="muted" style={{ marginTop: 0 }}>
-          Other people hear this preset in their own listening language.
-        </p>
-        <div className="voicegrid" role="group" aria-label="Translated voice preset">
-          <button
-            type="button"
-            className="voicecard"
-            aria-pressed={voicePreset === "male"}
-            onClick={() => void selectVoice("male")}
-          >
-            Male voice
-          </button>
-          <button
-            type="button"
-            className="voicecard"
-            aria-pressed={voicePreset === "female"}
-            disabled={language === "pa"}
-            onClick={() => void selectVoice("female")}
-          >
-            Female voice
-          </button>
-        </div>
-        {language === "pa" && (
-          <p className="muted">
-            Female voice isn&apos;t available for Punjabi yet — translations will use the
-            default voice.
-          </p>
-        )}
-        <div className="row">
-          <button type="button" className="btn" onClick={() => void previewVoice()}>
-            <VolumeIcon width={16} height={16} /> Preview voice
-          </button>
-        </div>
-        {voiceStatus && <p role="status">{voiceStatus}</p>}
-      </section>
-
-      <section className="acct__checks" aria-label="Recap language">
-        <h2 style={{ marginBottom: 4 }}>Recap language</h2>
-        {language === "en" ? (
-          <p className="muted" style={{ marginTop: 0 }}>
-            Your listening language is English, so recaps have one version.
-          </p>
-        ) : (
-          <>
-            <p className="muted" style={{ marginTop: 0 }}>
-              Choose the language for written room recaps.
+            )}
+            <h2 style={{ marginTop: 24 }}>Avatar</h2>
+            <p className="meta" style={{ marginTop: 0 }}>
+              Choose how you appear on this device. Your avatar and voice are separate.
             </p>
-            <div className="row" role="group" aria-label="Recap language">
-              <button
-                type="button"
-                className="btn"
-                aria-pressed={recapLanguage === "en"}
-                onClick={() => selectRecap("en")}
-              >
-                English
-              </button>
-              <button
-                type="button"
-                className="btn"
-                aria-pressed={recapLanguage === "self"}
-                onClick={() => selectRecap("self")}
-              >
-                My language
+            <div className="voicegrid" role="radiogroup" aria-label="Avatar">
+              {(["female", "male", "other"] as const).map((variant) => (
+                <button
+                  key={variant}
+                  type="button"
+                  role="radio"
+                  aria-checked={avatarVariant === variant}
+                  className="voicecard"
+                  aria-pressed={avatarVariant === variant}
+                  onClick={() => selectAvatar(variant)}
+                >
+                  <CharacterAvatar kind={language} variant={variant} size={40} />{" "}
+                  {`${avatarVariant === variant ? "✓ " : ""}${variant === "female" ? "Female" : variant === "male" ? "Male" : "Other"}`}
+                </button>
+              ))}
+            </div>
+            <div className="stack">
+              <button type="submit" className="btn btn--primary" disabled={!name.trim()}>
+                {activeRoomCode ? "Save name" : "Save profile"}
               </button>
             </div>
-          </>
-        )}
-      </section>
-
-      <section className="acct__checks">
-        <h2 style={{ marginBottom: 4 }}>Sound &amp; microphone checks</h2>
-        <p className="muted" style={{ marginTop: 0 }}>Do these once on a new phone/browser.</p>
-        <div className="row">
-          <button type="button" className="btn" onClick={() => speak(SAMPLE[language], language)}>
-            <VolumeIcon width={16} height={16} /> Enable &amp; test sound
-          </button>
-          <button type="button" className="btn" onClick={() => void testMic()}>
-            <MicIcon width={16} height={16} /> Test microphone
-          </button>
+            {saveStatus && (
+              <p className="meta" role="status">
+                {saveStatus}{" "}
+                {saveStatus.includes("device only") && (
+                  <button type="button" className="linkbtn" onClick={(e) => void saveName(e)}>
+                    Retry
+                  </button>
+                )}
+              </p>
+            )}
+          </form>
         </div>
-        {micStatus && <p role="status">{micStatus}</p>}
-      </section>
+      )}
+
+      {view === "voice" && (
+        <div className="step">
+          <button type="button" className="linkbtn" onClick={() => { stopPreview(); go("overview"); }}>‹ Profile</button>
+          <h1>Voice &amp; recap</h1>
+          <section aria-label="My translated voice">
+            <h2>My translated voice</h2>
+            <p className="meta" style={{ marginTop: 0 }}>
+              Others hear this voice in their own listening language.
+            </p>
+            <div className="seg" role="group" aria-label="Translated voice preset">
+              <button
+                type="button"
+                className="seg__opt"
+                aria-pressed={voicePreset === "male"}
+                onClick={() => void selectVoice("male")}
+              >
+                {voicePreset === "male" ? "✓ Male voice" : "Male voice"}
+              </button>
+              <button
+                type="button"
+                className="seg__opt"
+                aria-pressed={voicePreset === "female"}
+                disabled={language === "pa"}
+                onClick={() => void selectVoice("female")}
+              >
+                {voicePreset === "female" ? "✓ Female voice" : "Female voice"}
+              </button>
+            </div>
+            {language === "pa" && (
+              <p className="meta">Punjabi uses the default voice when Female is unavailable.</p>
+            )}
+            <div className="stack">
+              <button type="button" className="btn" onClick={() => void previewVoice()}>
+                <VolumeIcon width={16} height={16} /> {voiceBusy ? "Stop" : "Preview voice"}
+              </button>
+            </div>
+            {voiceStatus && <p className="meta" role="status">{voiceStatus}</p>}
+          </section>
+          <section aria-label="Recap language" style={{ marginTop: 24 }}>
+            <h2>Recap language</h2>
+            {language === "en" ? (
+              <p className="meta" style={{ marginTop: 0 }}>Recaps are in English.</p>
+            ) : (
+              <>
+                <p className="meta" style={{ marginTop: 0 }}>
+                  This changes your written recap. You&rsquo;ll still hear messages in {LANGUAGE_NAMES[language]}.
+                </p>
+                <div className="seg" role="group" aria-label="Recap language">
+                  <button
+                    type="button"
+                    className="seg__opt"
+                    aria-pressed={recapLanguage === "en"}
+                    onClick={() => selectRecap("en")}
+                  >
+                    {recapLanguage === "en" ? "✓ English" : "English"}
+                  </button>
+                  <button
+                    type="button"
+                    className="seg__opt"
+                    aria-pressed={recapLanguage === "self"}
+                    onClick={() => selectRecap("self")}
+                  >
+                    {recapLanguage === "self" ? "✓ My language" : "My language"}
+                  </button>
+                </div>
+              </>
+            )}
+          </section>
+        </div>
+      )}
+
+      {view === "sound" && (
+        <div className="step">
+          <button type="button" className="linkbtn" onClick={() => go("overview")}>‹ Profile</button>
+          <h1>Sound &amp; microphone</h1>
+          <p className="meta">Test this device before speaking.</p>
+          <div className="stack">
+            <button type="button" className="btn" onClick={() => speak(GREETINGS[language], language)}>
+              <VolumeIcon width={16} height={16} /> Enable &amp; test sound
+            </button>
+            <button type="button" className="btn" onClick={() => void testMic()}>
+              <MicIcon width={16} height={16} /> Test microphone
+            </button>
+          </div>
+          {micStatus && <p className="meta" role="status">{micStatus}</p>}
+        </div>
+      )}
+
+      <LanguagePicker
+        open={pickerOpen}
+        selected={language}
+        onSelect={(l) => setLanguage(l)}
+        onClose={() => setPickerOpen(false)}
+        title="Listening language"
+      />
     </div>
   );
 }
