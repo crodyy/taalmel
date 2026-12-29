@@ -79,6 +79,12 @@ export interface Task {
   headcount: number;
   status: TaskStatus;
   responses: TaskResponse[];
+  /** Original language the task was written in. */
+  sourceLanguage: Language;
+  /** Language of the displayed `action`/`location` text for this viewer. */
+  textLanguage: Language;
+  /** True only when the task was translated for this viewer. */
+  localized: boolean;
 }
 
 export interface RoomState {

@@ -1,6 +1,7 @@
 "use client";
 
 import type { Member, Task } from "@/lib/types";
+import { LANGUAGE_NAMES } from "@/lib/types";
 import { NoteIcon, PinIcon } from "@/components/Icons";
 
 interface Props {
@@ -56,6 +57,9 @@ export default function TaskCard({ task, members, me, onUpdate, onRespond }: Pro
   return (
     <section className={`task ${task.status === "closed" ? "task--closed" : ""}`} aria-label="Suggested task">
       <p className="task__label">Suggested task</p>
+      {task.sourceLanguage !== undefined && !task.localized && task.sourceLanguage !== me.language && (
+        <p className="muted">Showing original {LANGUAGE_NAMES[task.sourceLanguage]} text</p>
+      )}
       <div className="task__head">
         <h2>{task.action || "Volunteers needed"}</h2>
         <span className={`chip ${filled ? "chip--sent" : ""}`}>

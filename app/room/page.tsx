@@ -131,7 +131,6 @@ function RoomInner() {
   const [inviteLink, setInviteLink] = useState<string | null>(null);
   const [inviteCopied, setInviteCopied] = useState(false);
   const autoAudioRef = useRef<HTMLAudioElement | null>(null);
-  const searchRef = useRef<HTMLInputElement | null>(null);
   const firstFeedRun = useRef(true);
   const snapshotPhaseRef = useRef(true);
   const reconnectSnapshotRef = useRef(false);
@@ -817,7 +816,6 @@ function RoomInner() {
         </button>
         <div className="searchbox" style={{ marginTop: 14 }}>
           <input
-            ref={searchRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search messages"
@@ -845,64 +843,14 @@ function RoomInner() {
             >
               {muted ? 'Unmute' : 'Mute'}
             </button>
-            <details className="roommenu">
-              <summary className="btn btn--ghost btn--small" aria-label="Room menu">
-                •••
-              </summary>
-              <div className="roommenu__panel" role="menu">
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={(e) => {
-                    e.currentTarget.closest('details')?.removeAttribute('open');
-                    void copyInvite();
-                  }}
-                >
-                  Copy invite
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={(e) => {
-                    e.currentTarget.closest('details')?.removeAttribute('open');
-                    searchRef.current?.focus();
-                  }}
-                >
-                  Search messages
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={(e) => {
-                    e.currentTarget.closest('details')?.removeAttribute('open');
-                    peopleRef.current?.showModal();
-                  }}
-                >
-                  People
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={(e) => {
-                    e.currentTarget.closest('details')?.removeAttribute('open');
-                    tasksRef.current?.showModal();
-                  }}
-                >
-                  Requests
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={leaving}
-                  onClick={(e) => {
-                    e.currentTarget.closest('details')?.removeAttribute('open');
-                    void leave();
-                  }}
-                >
-                  {leaving ? 'Leaving…' : 'Leave room'}
-                </button>
-              </div>
-            </details>
+            <button
+              type="button"
+              className="btn btn--ghost btn--small"
+              disabled={leaving}
+              onClick={() => void leave()}
+            >
+              {leaving ? 'Leaving…' : 'Leave room'}
+            </button>
           </div>
           {inviteLink && (
             <p className="muted" role="status" style={{ flexBasis: '100%', marginTop: 8 }}>
