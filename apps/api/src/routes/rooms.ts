@@ -81,6 +81,10 @@ export const roomRoutes: FastifyPluginCallback<RoomRoutesOptions> = (app, option
     };
   });
 
+  app.get('/guest-sessions/me/rooms', async (request) => {
+    return roomService.getGuestRooms(guestTokenFrom(request));
+  });
+
   app.delete('/guest-sessions/me', async (request, reply) => {
     assertAllowedOrigin(request);
     await roomService.revokeGuestSession(guestTokenFrom(request));
@@ -100,6 +104,24 @@ export const roomRoutes: FastifyPluginCallback<RoomRoutesOptions> = (app, option
 
     reply.status(201);
     return { code: room.code, name: room.name };
+  });
+
+  app.delete('/rooms/:code', async (request) => {
+    const { code } = parseInput(roomParamsSchema, request.params);
+    if (guestTokenFrom(request) !== null) {
+      assertAllowedOrigin(request);
+    }
+    const room = await roomService.authorizeRoomDeletion(
+      code,
+      guestTokenFrom(request),
+      extractBearerToken(request.headers.authorization),
+    );
+    // Notify sockets while the room channel still exists, then delete
+    // (cascade), then disconnect so clients cannot keep interacting.
+    await publisher.publishRoomDeleted(room.code);
+    await roomService.deleteAuthorizedRoom(room);
+    await publisher.disconnectRoomSockets(room.code);
+    return { deleted: true, code: room.code };
   });
 
   app.get('/rooms/:code/preview', async (request) => {

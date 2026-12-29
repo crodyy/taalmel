@@ -20,6 +20,7 @@ import {
   type RoomRecord,
   type RoomStore,
   type StoredGuest,
+  type StoredGuestMembership,
   type StoredMember,
   type StoredMessage,
   type StoredSocketCredential,
@@ -303,6 +304,45 @@ export class PostgresRoomStore implements RoomStore {
     );
     const row = result.rows[0];
     return row === undefined ? null : mapRoom(row);
+  }
+
+  async listRoomsByCreator(creatorId: string): Promise<RoomRecord[]> {
+    const result = await this.pool.query<RoomRow>(
+      `select id, code, name, created_at, created_by_member_id, floor_member_id, floor_turn_token, floor_expires_at, revision
+       from rooms
+       where created_by_member_id = $1
+       order by created_at desc`,
+      [creatorId],
+    );
+    return result.rows.map(mapRoom);
+  }
+
+  async listMembershipsByGuest(guestId: string): Promise<StoredGuestMembership[]> {
+    const result = await this.pool.query<JoinedMemberRow>(
+      `select m.room_id, m.member_id, m.name, m.language, m.role, m.session_token_hash,
+              m.joined_at, m.updated_at, m.left_at, m.guest_id, m.listening_language, m.history_after_seq, m.voice_preset,
+              r.code as room_code, r.name as room_name, r.created_at as room_created_at,
+              r.created_by_member_id, r.floor_member_id, r.floor_turn_token, r.floor_expires_at, r.revision
+       from room_members m
+       join rooms r on r.id = m.room_id
+       where m.guest_id = $1
+       order by m.updated_at desc`,
+      [guestId],
+    );
+    return result.rows.map((row) => ({
+      ...mapMember(row),
+      roomCode: row.room_code,
+      roomName: row.room_name,
+    }));
+  }
+
+  async deleteRoom(roomId: string): Promise<boolean> {
+    // All room FKs (members, messages, renditions via messages, tasks,
+    // responses via tasks, summaries, socket credentials) are ON DELETE
+    // CASCADE, so this single delete removes the whole room. Guest
+    // sessions are referenced by memberships, not the reverse, and stay.
+    const result = await this.pool.query(`delete from rooms where id = $1`, [roomId]);
+    return (result.rowCount ?? 0) > 0;
   }
 
   async findMember(roomId: string, memberId: string): Promise<StoredMember | null> {

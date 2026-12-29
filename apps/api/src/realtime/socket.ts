@@ -41,6 +41,11 @@ interface RenditionFailedPayload {
   errorCode: string;
 }
 
+interface RoomDeletedPayload {
+  code: string;
+  message: string;
+}
+
 type FloorAcquireAck =
   | { ok: true; turnToken: number; expiresAt: string; revision: number }
   | { ok: false; code: 'FLOOR_HELD'; holderMemberId: string; expiresAt: string; retryAfterMs: number }
@@ -67,6 +72,7 @@ interface ServerToClientEvents {
   'floor:released': (payload: FloorReleasedPayload) => void;
   'floor:expired': (payload: FloorReleasedPayload) => void;
   'rendition:failed': (payload: RenditionFailedPayload) => void;
+  'room:deleted': (payload: RoomDeletedPayload) => void;
 }
 
 interface InterServerEvents {
@@ -94,6 +100,8 @@ export interface RealtimePublisher {
     memberId: string,
     payload: RenditionFailedPayload,
   ): void;
+  publishRoomDeleted(code: string): Promise<void>;
+  disconnectRoomSockets(code: string): Promise<void>;
 }
 
 export interface Realtime {
@@ -303,11 +311,17 @@ export function createRealtime(
         ? visible
         : visible.map((t) => roomService.getCachedTaskLocalization(t, session.listeningLanguage));
     if (session === undefined) {
-      return { ...state, tasks };
+      return { ...state, tasks, hasPriorActivity: false };
     }
     return {
       ...state,
       tasks,
+      // Broadcast builds are null-viewer (false); recompute per socket:
+      // prior activity exists iff a message sits at/below this socket's
+      // boundary in the broadcast payload (which carries all messages).
+      hasPriorActivity:
+        session.historyAfterSeq > 0 &&
+        state.messages.some((m) => (m.roomSeq ?? 0) <= session.historyAfterSeq),
       messages: state.messages
         .filter((m) => (m.roomSeq ?? 0) > session.historyAfterSeq)
         .map((m) => {
@@ -373,6 +387,22 @@ export function createRealtime(
           socket.emit('rendition:failed', payload);
         }
       });
+    },
+
+    publishRoomDeleted(code) {
+      // Emitted while the room channel still exists (before the route
+      // deletes rows and disconnects sockets). Socket.IO emit is sync
+      // enqueue; the awaited route sequence preserves emit→delete→disconnect.
+      io.in(roomChannel(code)).emit('room:deleted', {
+        code,
+        message: 'This room was deleted',
+      });
+      return Promise.resolve();
+    },
+
+    disconnectRoomSockets(code) {
+      io.in(roomChannel(code)).disconnectSockets(true);
+      return Promise.resolve();
     },
 
     async publishMemberLeft(code, memberId, state) {

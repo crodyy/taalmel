@@ -36,6 +36,29 @@ export interface RoomState {
   tasks: TaskView[];
   revision: number;
   floor: { memberId: string; expiresAt: string } | null;
+  /**
+   * Viewer-scoped: true when messages exist at/below this viewer's
+   * historyAfterSeq boundary (history sealed before they joined).
+   * False for a null viewer (internal broadcast builds).
+   */
+  hasPriorActivity?: boolean;
+}
+
+export interface GuestRoomRef {
+  code: string;
+  name: string;
+}
+
+export interface GuestRoomsResult {
+  created: GuestRoomRef[];
+  active: GuestRoomRef | null;
+  past: GuestRoomRef[];
+}
+
+/** A guest membership (incl. left) joined with its room's code/name. */
+export interface StoredGuestMembership extends StoredMember {
+  roomCode: string;
+  roomName: string;
 }
 
 /** Frontend wire shape for a task (see lib/types.ts Task). */
@@ -285,6 +308,12 @@ export interface RoomStore {
   }): Promise<RoomRecord>;
   findRoomByCode(code: string): Promise<RoomRecord | null>;
   findRoomById(roomId: string): Promise<RoomRecord | null>;
+  /** Rooms created by this member/guest id, newest first. */
+  listRoomsByCreator(creatorId: string): Promise<RoomRecord[]>;
+  /** All memberships for a guest (incl. left) with room code/name, membership updated_at desc. */
+  listMembershipsByGuest(guestId: string): Promise<StoredGuestMembership[]>;
+  /** Single DELETE FROM rooms; all room FKs cascade. Returns true if a row was deleted. */
+  deleteRoom(roomId: string): Promise<boolean>;
   findMember(roomId: string, memberId: string): Promise<StoredMember | null>;
   insertMember(input: NewStoredMemberInput): Promise<StoredMember>;
   findActiveMemberByTokenHash(tokenHash: string): Promise<AuthenticatedMember | null>;

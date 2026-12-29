@@ -22,6 +22,7 @@ import {
   type RoomRecord,
   type RoomStore,
   type StoredGuest,
+  type StoredGuestMembership,
   type StoredMember,
   type StoredMessage,
   type StoredSocketCredential,
@@ -105,6 +106,59 @@ export class MemoryRoomStore implements RoomStore {
     await Promise.resolve();
     const room = this.rooms.get(roomId);
     return room === undefined ? null : { ...room };
+  }
+
+  async listRoomsByCreator(creatorId: string): Promise<RoomRecord[]> {
+    await Promise.resolve();
+    return [...this.rooms.values()]
+      .filter((room) => room.createdByMemberId === creatorId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((room) => ({ ...room }));
+  }
+
+  async listMembershipsByGuest(guestId: string): Promise<StoredGuestMembership[]> {
+    await Promise.resolve();
+    const out: StoredGuestMembership[] = [];
+    for (const member of this.members.values()) {
+      if (member.guestId !== guestId) continue;
+      const room = this.rooms.get(member.roomId);
+      if (room === undefined) continue;
+      out.push({ ...member, roomCode: room.code, roomName: room.name });
+    }
+    return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  async deleteRoom(roomId: string): Promise<boolean> {
+    await Promise.resolve();
+    if (!this.rooms.delete(roomId)) return false;
+    // Mirror ON DELETE CASCADE for every room-scoped collection.
+    // Guest sessions (this.guests / guestTokenOwners) are untouched.
+    for (const [key, member] of [...this.members]) {
+      if (member.roomId === roomId) {
+        this.members.delete(key);
+        this.tokenOwners.delete(member.sessionTokenHash);
+      }
+    }
+    for (const [key, cred] of [...this.socketCredentials]) {
+      if (cred.roomId === roomId) this.socketCredentials.delete(key);
+    }
+    for (const [key, m] of [...this.messages]) {
+      if (m.roomId === roomId) {
+        this.messages.delete(key);
+        this.renditions.delete(key);
+      }
+    }
+    for (const [key, t] of [...this.tasks]) {
+      if (t.roomId === roomId) {
+        this.tasks.delete(key);
+        this.taskResponses.delete(key);
+      }
+    }
+    for (const [key, s] of [...this.summaries]) {
+      if (s.roomId === roomId) this.summaries.delete(key);
+    }
+    this.roomSeqCounters.delete(roomId);
+    return true;
   }
 
   async findMember(roomId: string, memberId: string): Promise<StoredMember | null> {

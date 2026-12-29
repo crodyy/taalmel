@@ -326,6 +326,7 @@ describe('member registration and sessions', () => {
         tasks: [],
         revision: expect.any(Number),
         floor: null,
+        hasPriorActivity: false,
       });
     } finally {
       await app.close();

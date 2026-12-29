@@ -34,6 +34,7 @@ import {
   LANGUAGE_VALUES,
   toMember,
   type AuthenticatedMember,
+  type GuestRoomsResult,
   type Language,
   type Member,
   type MemberProfileInput,
@@ -303,6 +304,107 @@ export class RoomService {
         ? null
         : await this.store.findRoomById(activeMembership.roomId);
     return { guest, activeMembership, activeRoomCode: activeRoom?.code ?? null };
+  }
+
+  /**
+   * Rooms for the guest-sessions home list. Dedup priority
+   * Created > Active > Past (each room appears once): created rooms are
+   * always in `created`, so an active/past membership in one is not
+   * repeated; the current active room (one-active-room semantics) is
+   * `active` unless created; every other room with a membership
+   * (active or left, room still existing) is `past`.
+   */
+  async getGuestRooms(guestToken: string | null): Promise<GuestRoomsResult> {
+    const guest = await this.resolveGuestSession(guestToken);
+    const createdRooms = await this.store.listRoomsByCreator(guest.id);
+    const createdIds = new Set(createdRooms.map((room) => room.id));
+
+    const activeMembership = await this.store.findActiveMemberByGuest(guest.id);
+    const activeRoom =
+      activeMembership === null ? null : await this.store.findRoomById(activeMembership.roomId);
+    const active =
+      activeRoom !== null && !createdIds.has(activeRoom.id)
+        ? { code: activeRoom.code, name: activeRoom.name }
+        : null;
+    const activeRoomId = active === null ? null : activeRoom!.id;
+
+    // Store returns memberships by updated_at desc; keep that order for past.
+    const memberships = await this.store.listMembershipsByGuest(guest.id);
+    const seen = new Set<string>([...createdIds, ...(activeRoomId ? [activeRoomId] : [])]);
+    const past: GuestRoomsResult['past'] = [];
+    for (const membership of memberships) {
+      if (seen.has(membership.roomId)) continue;
+      seen.add(membership.roomId);
+      past.push({ code: membership.roomCode, name: membership.roomName });
+    }
+
+    return {
+      created: createdRooms.map((room) => ({ code: room.code, name: room.name })),
+      active,
+      past,
+    };
+  }
+
+  /**
+   * Authorize room deletion without deleting. Ownership is server-side:
+   * room.createdByMemberId must equal the guest id (cookie) or the
+   * authenticated member id (bearer). Legacy rooms with a null creator
+   * cannot be verified and are always 403. Throws 401/403/404.
+   */
+  async authorizeRoomDeletion(
+    code: string,
+    guestToken: string | null,
+    bearerToken: string | null,
+  ): Promise<RoomRecord> {
+    const room = await this.requireRoom(code);
+    const hasGuest = guestToken !== null && guestToken.trim() !== '';
+    const hasBearer = bearerToken !== null && bearerToken.trim() !== '';
+    if (!hasGuest && !hasBearer) {
+      throw new AppError(401, 'UNAUTHENTICATED', 'A valid member session is required');
+    }
+
+    const identities = new Set<string>();
+    if (hasGuest) {
+      const guest = await this.resolveGuestSession(guestToken);
+      identities.add(guest.id);
+    }
+    if (hasBearer) {
+      try {
+        const member = await this.requireSession(room, bearerToken);
+        identities.add(member.memberId);
+      } catch (error) {
+        // A valid guest identity already collected wins over a bad bearer;
+        // otherwise surface the bearer's 401/403.
+        if (identities.size === 0) throw error;
+      }
+    }
+
+    if (room.createdByMemberId === null) {
+      throw new AppError(403, 'FORBIDDEN', 'Only the room creator can delete this room');
+    }
+    if (!identities.has(room.createdByMemberId)) {
+      throw new AppError(403, 'FORBIDDEN', 'Only the room creator can delete this room');
+    }
+    return room;
+  }
+
+  /** Delete an already-authorized room (see authorizeRoomDeletion). */
+  async deleteAuthorizedRoom(room: RoomRecord): Promise<RoomRecord> {
+    const deleted = await this.store.deleteRoom(room.id);
+    if (!deleted) {
+      throw new AppError(404, 'ROOM_NOT_FOUND', 'Room not found');
+    }
+    return room;
+  }
+
+  /** Authorize and delete a room in one call. Returns the deleted room. */
+  async deleteRoom(
+    code: string,
+    guestToken: string | null,
+    bearerToken: string | null,
+  ): Promise<RoomRecord> {
+    const room = await this.authorizeRoomDeletion(code, guestToken, bearerToken);
+    return this.deleteAuthorizedRoom(room);
   }
 
   /** Identity of a room creator for server-side role assignment, if any. */
@@ -1660,6 +1762,16 @@ export class RoomService {
         ? { memberId: fresh.floorMemberId, expiresAt: fresh.floorExpiresAt }
         : null;
 
+    // Prior activity = messages sealed at/below this viewer's join
+    // boundary (seq <= historyAfterSeq), i.e. history that preceded
+    // them and is hidden from their view. Null viewer (broadcast
+    // builds) has no boundary, so false. Note maxMessageSeq > afterSeq
+    // would instead mean *visible* post-boundary messages.
+    const hasPriorActivity =
+      viewer !== null && afterSeq > 0
+        ? (await this.store.maxMessageSeq(room.id)) > 0
+        : false;
+
     return {
       code: fresh.code,
       name: fresh.name,
@@ -1668,6 +1780,7 @@ export class RoomService {
       tasks,
       revision: fresh.revision,
       floor,
+      hasPriorActivity,
     };
   }
 }
